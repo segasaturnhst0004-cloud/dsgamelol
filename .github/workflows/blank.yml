@@ -10,14 +10,34 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Check Files and Setup
+      - name: Build NDS Directly
         run: |
-          ls -la
-          mkdir -p source gfx
-          cp uuu.png ddd.png gfx/
-          printf -- "-gb -gB16 -p!\n" > gfx/uuu.grit
-          printf -- "-gb -gB16 -p!\n" > gfx/ddd.grit
-          cat << 'EOF' > source/main.c
+          export DEVKITPRO=/opt/devkitpro
+          export DEVKITARM=${DEVKITPRO}/devkitARM
+          export LIBNDS=${DEVKITPRO}/libnds
+          export PATH=${DEVKITARM}/bin:${DEVKITPRO}/tools/bin:$PATH
+
+          # 1. 이미지 파일 찾기 (대소문자 무관하게 uuu, ddd 찾기)
+          UUU_FILE=$(find . -maxdepth 2 -iname "uuu.*" | head -n 1)
+          DDD_FILE=$(find . -maxdepth 2 -iname "ddd.*" | head -n 1)
+
+          if [ -z "$UUU_FILE" ] || [ -z "$DDD_FILE" ]; then
+            echo "오류: uuu 또는 ddd 이미지 파일을 찾을 수 없습니다. 현재 파일 목록:"
+            ls -la
+            exit 1
+          fi
+
+          mkdir -p build
+          cp "$UUU_FILE" build/uuu.png
+          cp "$DDD_FILE" build/ddd.png
+
+          # 2. 이미지를 DS용 그래픽 데이터로 변환 (grit)
+          cd build
+          grit uuu.png -gb -gB16 -p! -ftc -o uuu
+          grit ddd.png -gb -gB16 -p! -ftc -o ddd
+
+          # 3. C 소스 코드 생성
+          cat << 'EOF' > main.c
           #include <nds.h>
           #include "uuu.h"
           #include "ddd.h"
@@ -40,93 +60,14 @@ jobs:
               return 0;
           }
           EOF
-          cat << 'EOF' > Makefile
-          ifeq ($(strip $(DEVKITARM)),)
-          $(error "Please set DEVKITARM in your environment. export DEVKITARM=<path to>devkitARM")
-          endif
 
-          include $(DEVKITARM)/ds_rules
-
-          TARGET		:=	my_ds_image
-          BUILD		:=	build
-          SOURCES		:=	source
-          DATA		:=	data
-          INCLUDES	:=	include
-          GRAPHICS	:=	gfx
-
-          ARCH	:=	-mthumb -mthumb-interwork
-          CFLAGS	:=	-g -Wall -O2 -march=armv5te -mtune=arm946e-s -fomit-frame-pointer -ffast-math $(ARCH)
-          CFLAGS	+=	$(INCLUDE) -DARM9
-          CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions
-          ASFLAGS	:=	-g $(ARCH)
-          LDFLAGS	=	-specs=ds_arm9.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
-
-          LIBS	:= -lnds9
-          LIBDIRS	:= $(LIBNDS)
-
-          ifneq ($(BUILD),$(notdir $(CURDIR)))
-
-          export OUTPUT	:=	$(CURDIR)/$(TARGET)
-          export TOPDIR	:=	$(CURDIR)
-          export VPATH	:=	$(foreach dir,$(SOURCES),$(CURDIR)/$(dir)) \
-          					$(foreach dir,$(DATA),$(CURDIR)/$(dir)) \
-          					$(foreach dir,$(GRAPHICS),$(CURDIR)/$(dir))
-          export DEPSDIR	:=	$(CURDIR)/$(BUILD)
-
-          CFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
-          CPPFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
-          SFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
-          BINFILES	:=	$(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.*)))
-          PNGFILES	:=	$(foreach dir,$(GRAPHICS),$(notdir $(wildcard $(dir)/*.png)))
-
-          export OFILES_BIN	:=	$(addsuffix .o,$(subst .,_,$(BINFILES)))
-          export OFILES_SOURCES := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(SFILES:.s=.o)
-          export OFILES 	:=	$(OFILES_BIN) $(PNGFILES:.png=.o) $(OFILES_SOURCES)
-          export HFILES	:=	$(PNGFILES:.png=.h) $(addsuffix .h,$(subst .,_,$(BINFILES)))
-          export INCLUDE	:=	$(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
-          					$(foreach dir,$(LIBDIRS),-I$(dir)/include) \
-          					-I$(CURDIR)/$(BUILD)
-          export LIBPATHS	:=	$(foreach dir,$(LIBDIRS),-L$(dir)/lib)
-
-          .PHONY: $(BUILD) clean all
-
-          all: $(BUILD)
-
-          $(BUILD):
-          	@[ -d $@ ] || mkdir -p $@
-          	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
-
-          clean:
-          	@echo clean ...
-          	@rm -fr $(BUILD) $(TARGET).elf $(TARGET).nds
-
-          else
-
-          DEPENDS	:=	$(OFILES:.o=.d)
-
-          $(OUTPUT).nds	:	$(OUTPUT).elf
-          	ndstool -c $@ -9 $<
-
-          $(OUTPUT).elf	:	$(OFILES)
-
-          %.o	:	%.png
-          	@echo $(notdir $<)
-          	$(bin2o)
-
-          -include $(DEPENDS)
-
-          endif
-          EOF
-
-      - name: Compile NDS
-        run: |
-          export DEVKITPRO=/opt/devkitpro
-          export DEVKITARM=${DEVKITPRO}/devkitARM
-          export PATH=${DEVKITARM}/bin:${DEVKITPRO}/tools/bin:$PATH
-          make
+          # 4. 컴파일 및 .nds 롬 파일 생성 (Makefile 미사용)
+          arm-none-eabi-gcc -mthumb -mthumb-interwork -O2 -march=armv5te -mtune=arm946e-s -DARM9 -I. -I${LIBNDS}/include -c main.c uuu.c ddd.c
+          arm-none-eabi-g++ -specs=ds_arm9.specs -mthumb -mthumb-interwork -L${LIBNDS}/lib main.o uuu.o ddd.o -lnds9 -o my_ds_image.elf
+          ndstool -c ../my_ds_image.nds -9 my_ds_image.elf
 
       - name: Upload NDS File
         uses: actions/upload-artifact@v5
         with:
           name: my-ds-rom
-          path: "*.nds"
+          path: my_ds_image.nds
