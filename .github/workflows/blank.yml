@@ -16,21 +16,20 @@ jobs:
           export DEVKITARM=${DEVKITPRO}/devkitARM
           export PATH=${DEVKITARM}/bin:${DEVKITPRO}/tools/bin:$PATH
 
-          # 1. 공식 템플릿 복사
           cp -r /opt/devkitpro/examples/nds/templates/arm9 ./ds_project
           rm -rf ds_project/source/*
 
-          # 2. 이미지를 grit으로 직접 C 코드(.c, .h)로 변환해 source 폴더에 바로 생성
-          grit uuu.png -gb -gB16 -p! -ftc -o ds_project/source/uuu
-          grit ddd.png -gb -gB16 -p! -ftc -o ds_project/source/ddd
+          # -gT! 옵션을 추가해 모든 픽셀의 불투명 비트(0x8000)를 강제로 켬
+          grit uuu.png -gb -gB16 -gT! -p! -ftc -o ds_project/source/uuu
+          grit ddd.png -gb -gB16 -gT! -p! -ftc -o ds_project/source/ddd
 
-          # 3. main.c 작성
           cat << 'EOF' > ds_project/source/main.c
           #include <nds.h>
           #include "uuu.h"
           #include "ddd.h"
 
           int main(void) {
+              powerOn(POWER_ALL_2D);
               videoSetMode(MODE_5_2D);
               videoSetModeSub(MODE_5_2D);
               vramSetBankA(VRAM_A_MAIN_BG);
@@ -49,7 +48,6 @@ jobs:
           }
           EOF
 
-          # 4. 공식 템플릿 Makefile로 .nds 롬 완성
           cd ds_project
           make
           cp *.nds ../my_ds_image.nds
