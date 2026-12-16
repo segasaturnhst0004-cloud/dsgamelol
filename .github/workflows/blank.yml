@@ -10,23 +10,26 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Build NDS Directly
+      - name: Build Using Official Template
         run: |
           export DEVKITPRO=/opt/devkitpro
           export DEVKITARM=${DEVKITPRO}/devkitARM
-          export LIBNDS=${DEVKITPRO}/libnds
-          export CALICO=${DEVKITPRO}/calico
           export PATH=${DEVKITARM}/bin:${DEVKITPRO}/tools/bin:$PATH
 
-          mkdir -p build
-          cp uuu.png build/uuu.png
-          cp ddd.png build/ddd.png
+          # devkitPro 내장 공식 DS 템플릿 통째로 복사
+          TEMPLATE_DIR=$(find ${DEVKITPRO}/examples/nds -name "Makefile" -exec dirname {} \; | grep -E "templates/arm9$|Graphics/Backgrounds/256_color_bmp" | head -n 1)
+          echo "사용할 공식 템플릿: $TEMPLATE_DIR"
+          cp -r "$TEMPLATE_DIR" ./ds_project
 
-          cd build
-          grit uuu.png -gb -gB16 -p! -ftc -o uuu
-          grit ddd.png -gb -gB16 -p! -ftc -o ddd
+          mkdir -p ds_project/source ds_project/gfx
+          rm -rf ds_project/source/* ds_project/gfx/*
 
-          cat << 'EOF' > main.c
+          cp uuu.png ds_project/gfx/uuu.png
+          cp ddd.png ds_project/gfx/ddd.png
+          printf -- "-gb -gB16 -p!\n" > ds_project/gfx/uuu.grit
+          printf -- "-gb -gB16 -p!\n" > ds_project/gfx/ddd.grit
+
+          cat << 'EOF' > ds_project/source/main.c
           #include <nds.h>
           #include "uuu.h"
           #include "ddd.h"
@@ -50,20 +53,9 @@ jobs:
           }
           EOF
 
-          arm-none-eabi-gcc -mthumb -mthumb-interwork -O2 -march=armv5te -mtune=arm946e-s -DARM9 \
-            -I. -I${LIBNDS}/include -I${CALICO}/include \
-            -c main.c uuu.c ddd.c
-
-          arm-none-eabi-g++ -specs=ds_arm9.specs -mthumb -mthumb-interwork \
-            -L${LIBNDS}/lib -L${CALICO}/lib \
-            main.o uuu.o ddd.o -lnds9 -lcalico_ds9 -o my_ds_image.elf
-
-          ARM7_BIN=$(find ${DEVKITPRO} -name "default.elf" -o -name "*.arm7" | head -n 1)
-          if [ -n "$ARM7_BIN" ]; then
-            ndstool -c ../my_ds_image.nds -9 my_ds_image.elf -7 "$ARM7_BIN"
-          else
-            ndstool -c ../my_ds_image.nds -9 my_ds_image.elf
-          fi
+          cd ds_project
+          make
+          cp *.nds ../my_ds_image.nds
 
       - name: Upload NDS File
         uses: actions/upload-artifact@v5
