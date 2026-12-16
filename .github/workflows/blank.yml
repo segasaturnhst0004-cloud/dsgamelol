@@ -17,26 +17,25 @@ jobs:
           export LIBNDS=${DEVKITPRO}/libnds
           export PATH=${DEVKITARM}/bin:${DEVKITPRO}/tools/bin:$PATH
 
-          # 1. 이미지 파일 찾기 (대소문자 무관하게 uuu, ddd 찾기)
-          UUU_FILE=$(find . -maxdepth 2 -iname "uuu.*" | head -n 1)
-          DDD_FILE=$(find . -maxdepth 2 -iname "ddd.*" | head -n 1)
+          echo "=== 현재 저장소 파일 목록 ==="
+          find . -maxdepth 3 -not -path '*/.*'
+
+          UUU_FILE=$(find . -maxdepth 3 -iname "*uuu*" -not -path '*/.*' | head -n 1)
+          DDD_FILE=$(find . -maxdepth 3 -iname "*ddd*" -not -path '*/.*' | head -n 1)
 
           if [ -z "$UUU_FILE" ] || [ -z "$DDD_FILE" ]; then
-            echo "오류: uuu 또는 ddd 이미지 파일을 찾을 수 없습니다. 현재 파일 목록:"
-            ls -la
+            echo "오류: uuu 또는 ddd 글자가 포함된 파일을 못 찾았습니다."
             exit 1
           fi
 
           mkdir -p build
-          cp "$UUU_FILE" build/uuu.png
-          cp "$DDD_FILE" build/ddd.png
+          python3 -c "from PIL import Image; Image.open('$UUU_FILE').convert('RGB').resize((256, 192)).save('build/uuu.png')" 2>/dev/null || cp "$UUU_FILE" build/uuu.png
+          python3 -c "from PIL import Image; Image.open('$DDD_FILE').convert('RGB').resize((256, 192)).save('build/ddd.png')" 2>/dev/null || cp "$DDD_FILE" build/ddd.png
 
-          # 2. 이미지를 DS용 그래픽 데이터로 변환 (grit)
           cd build
           grit uuu.png -gb -gB16 -p! -ftc -o uuu
           grit ddd.png -gb -gB16 -p! -ftc -o ddd
 
-          # 3. C 소스 코드 생성
           cat << 'EOF' > main.c
           #include <nds.h>
           #include "uuu.h"
@@ -61,7 +60,6 @@ jobs:
           }
           EOF
 
-          # 4. 컴파일 및 .nds 롬 파일 생성 (Makefile 미사용)
           arm-none-eabi-gcc -mthumb -mthumb-interwork -O2 -march=armv5te -mtune=arm946e-s -DARM9 -I. -I${LIBNDS}/include -c main.c uuu.c ddd.c
           arm-none-eabi-g++ -specs=ds_arm9.specs -mthumb -mthumb-interwork -L${LIBNDS}/lib main.o uuu.o ddd.o -lnds9 -o my_ds_image.elf
           ndstool -c ../my_ds_image.nds -9 my_ds_image.elf
