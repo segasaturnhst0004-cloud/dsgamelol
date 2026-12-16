@@ -16,19 +16,15 @@ jobs:
           export DEVKITARM=${DEVKITPRO}/devkitARM
           export PATH=${DEVKITARM}/bin:${DEVKITPRO}/tools/bin:$PATH
 
-          # devkitPro 내장 공식 DS 템플릿 통째로 복사
-          TEMPLATE_DIR=$(find ${DEVKITPRO}/examples/nds -name "Makefile" -exec dirname {} \; | grep -E "templates/arm9$|Graphics/Backgrounds/256_color_bmp" | head -n 1)
-          echo "사용할 공식 템플릿: $TEMPLATE_DIR"
-          cp -r "$TEMPLATE_DIR" ./ds_project
+          # 1. 공식 템플릿 복사
+          cp -r /opt/devkitpro/examples/nds/templates/arm9 ./ds_project
+          rm -rf ds_project/source/*
 
-          mkdir -p ds_project/source ds_project/gfx
-          rm -rf ds_project/source/* ds_project/gfx/*
+          # 2. 이미지를 grit으로 직접 C 코드(.c, .h)로 변환해 source 폴더에 바로 생성
+          grit uuu.png -gb -gB16 -p! -ftc -o ds_project/source/uuu
+          grit ddd.png -gb -gB16 -p! -ftc -o ds_project/source/ddd
 
-          cp uuu.png ds_project/gfx/uuu.png
-          cp ddd.png ds_project/gfx/ddd.png
-          printf -- "-gb -gB16 -p!\n" > ds_project/gfx/uuu.grit
-          printf -- "-gb -gB16 -p!\n" > ds_project/gfx/ddd.grit
-
+          # 3. main.c 작성
           cat << 'EOF' > ds_project/source/main.c
           #include <nds.h>
           #include "uuu.h"
@@ -53,6 +49,7 @@ jobs:
           }
           EOF
 
+          # 4. 공식 템플릿 Makefile로 .nds 롬 완성
           cd ds_project
           make
           cp *.nds ../my_ds_image.nds
