@@ -14,27 +14,103 @@ jobs:
           export DEVKITPRO=/opt/devkitpro
           export DEVKITARM=${DEVKITPRO}/devkitARM
           export PATH=${DEVKITARM}/bin:${DEVKITPRO}/tools/bin:$PATH
+
+          # 0. 모든 PNG(RGB, RGBA, 팔레트 인덱스 포함)를 오차 없는 표준 24비트 규격으로 강제 변환
+          python3 - << 'PYEOF'
+          import os, zlib, struct
+
+          def fix_png(path, nw, nh):
+              if not os.path.exists(path):
+                  return
+              with open(path, 'rb') as f:
+                  d = f.read()
+              if d[:8] != b'\x89PNG\r\n\x1a\n':
+                  return
+              pos, idat, plte = 8, bytearray(), b''
+              w = h = bd = ct = 0
+              while pos < len(d):
+                  ln, tp = struct.unpack('>I4s', d[pos:pos+8])
+                  c = d[pos+8:pos+8+ln]
+                  pos += 12 + ln
+                  if tp == b'IHDR':
+                      w, h, bd, ct = struct.unpack('>IIBB', c[:10])
+                  elif tp == b'PLTE':
+                      plte = c
+                  elif tp == b'IDAT':
+                      idat.extend(c)
+              if bd != 8 or ct not in (2, 3, 6):
+                  return
+              bpp = 3 if ct == 2 else (4 if ct == 6 else 1)
+              raw = zlib.decompress(bytes(idat))
+              st = w * bpp
+              rows = []
+              prev = bytearray(st)
+              idx = 0
+              for y in range(h):
+                  ft = raw[idx]
+                  idx += 1
+                  row = bytearray(raw[idx:idx+st])
+                  idx += st
+                  for i in range(st):
+                      a = row[i-bpp] if i >= bpp else 0
+                      b = prev[i]
+                      c = prev[i-bpp] if i >= bpp else 0
+                      if ft == 1:
+                          row[i] = (row[i] + a) & 255
+                      elif ft == 2:
+                          row[i] = (row[i] + b) & 255
+                      elif ft == 3:
+                          row[i] = (row[i] + ((a + b) >> 1)) & 255
+                      elif ft == 4:
+                          p = a + b - c
+                          pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                          pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                          row[i] = (row[i] + pr) & 255
+                  rows.append(row)
+                  prev = row
+              out = bytearray()
+              for ny in range(nh):
+                  out.append(0)
+                  src = rows[min(h - 1, int(ny * h / nh))]
+                  for nx in range(nw):
+                      ox = min(w - 1, int(nx * w / nw)) * bpp
+                      if ct == 3:
+                          pi = src[ox] * 3
+                          out.extend(plte[pi:pi+3] if pi + 3 <= len(plte) else b'\xff\xff\xff')
+                      elif ct == 6 and src[ox+3] < 128:
+                          out.extend(b'\xff\xff\xff')
+                      else:
+                          out.extend(src[ox:ox+3])
+              mk = lambda t, b: struct.pack('>I', len(b)) + t + b + struct.pack('>I', zlib.crc32(t + b) & 0xffffffff)
+              ihdr = struct.pack('>IIBBBBB', nw, nh, 8, 2, 0, 0, 0)
+              with open(path, 'wb') as f:
+                  f.write(b'\x89PNG\r\n\x1a\n' + mk(b'IHDR', ihdr) + mk(b'IDAT', zlib.compress(bytes(out))) + mk(b'IEND', b''))
+
+          for f in ['title_top.png', 'title_sub.png', 'sub_red.png', 'bg1.png', 'bg2.png', 'bg3.png', 'win.png', 'lose.png']:
+              fix_png(f, 256, 192)
+          for f in ['player.png', 'enemy1.png', 'enemy2.png', 'enemy3.png']:
+              fix_png(f, 32, 64)
+          fix_png('btn_start.png', 64, 32)
+          for cand in os.listdir('.'):
+              if 'icon' in cand.lower() and cand.lower().endswith('.png'):
+                  fix_png(cand, 32, 32)
+          PYEOF
+
           cp -r /opt/devkitpro/examples/nds/templates/arm9 ./ds_project
           rm -rf ds_project/source/*
 
-          # 1. 배경 이미지 8장을 순수 16비트 비트맵(-gb)으로 정확히 변환
-          grit title_top.png -gb -gB16 -gT! -p! -ftc -o ds_project/source/title_top
-          grit title_sub.png -gb -gB16 -gT! -p! -ftc -o ds_project/source/title_sub
-          grit sub_red.png -gb -gB16 -gT! -p! -ftc -o ds_project/source/sub_red
-          grit bg1.png -gb -gB16 -gT! -p! -ftc -o ds_project/source/bg1
-          grit bg2.png -gb -gB16 -gT! -p! -ftc -o ds_project/source/bg2
-          grit bg3.png -gb -gB16 -gT! -p! -ftc -o ds_project/source/bg3
-          grit win.png -gb -gB16 -gT! -p! -ftc -o ds_project/source/win
-          grit lose.png -gb -gB16 -gT! -p! -ftc -o ds_project/source/lose
+          # 1. 배경 이미지 8장 변환 (256x192, 불투명 16비트 비트맵)
+          for img in title_top title_sub sub_red bg1 bg2 bg3 win lose; do
+            grit ${img}.png -gb -gB16 -gT! -p! -ftc -o ds_project/source/${img}
+          done
 
-          # 2. 캐릭터 스프라이트 변환 (32x64, 흰색 배경 투명)
-          grit player.png -gt -gB16 -gTFFFFFF -Mh8 -Mw4 -ftc -o ds_project/source/player
-          grit enemy1.png -gt -gB16 -gTFFFFFF -Mh8 -Mw4 -ftc -o ds_project/source/enemy1
-          grit enemy2.png -gt -gB16 -gTFFFFFF -Mh8 -Mw4 -ftc -o ds_project/source/enemy2
-          grit enemy3.png -gt -gB16 -gTFFFFFF -Mh8 -Mw4 -ftc -o ds_project/source/enemy3
+          # 2. 캐릭터 스프라이트 변환 (32x64, 흰색 배경 투명 처리)
+          for spr in player enemy1 enemy2 enemy3; do
+            grit ${spr}.png -gb -gB16 -gTFFFFFF -p! -ftc -o ds_project/source/${spr}
+          done
 
-          # 3. 경기 시작 버튼 변환 (64x32)
-          grit btn_start.png -gt -gB16 -gT00FF00 -Mh4 -Mw8 -ftc -o ds_project/source/btn_start
+          # 3. 경기 시작 버튼 변환 (64x32, 불투명 16비트 비트맵)
+          grit btn_start.png -gb -gB16 -gT! -p! -ftc -o ds_project/source/btn_start
 
           cat << 'EOF' > ds_project/source/main.c
           #include <nds.h>
@@ -53,50 +129,88 @@ jobs:
           #include "enemy3.h"
           #include "btn_start.h"
 
-          int state = 0, stage = 1, pScore = 0, eScore = 0, pY = 64, eY = 64, timer = 0;
-          float bX = 124, bY = 92, bVX = 2.5f, bVY = 1.8f;
+          #define STATE_TITLE 0
+          #define STATE_PLAY  1
+          #define STATE_WIN   2
+          #define STATE_LOSE  3
+
+          int state = STATE_TITLE;
+          int stage = 1;
+          int pScore = 0;
+          int eScore = 0;
+          int pY = 64;
+          int eY = 64;
+          int timer = 0;
+
+          float bX = 124.0f;
+          float bY = 92.0f;
+          float bVX = 2.5f;
+          float bVY = 1.8f;
+
           int bgM, bgS;
           u16 *gP, *gE[3], *gBtn, *gBall;
 
-          void setBg(int id, const unsigned int* bmp) { dmaCopy(bmp, bgGetGfxPtr(id), 256 * 192 * 2); }
+          void setBg(int id, const unsigned int* bmp) {
+              dmaCopy(bmp, bgGetGfxPtr(id), 256 * 192 * 2);
+          }
 
           void resetBall(int dir) {
-              bX = 124; bY = 92;
-              float spd = 2.2f + stage * 0.4f;
+              bX = 124.0f;
+              bY = 92.0f;
+              float spd = 2.2f + stage * 0.45f;
               bVX = (dir > 0) ? spd : -spd;
-              bVY = ((rand() % 2) ? 1.0f : -1.0f) * (1.4f + stage * 0.3f);
+              bVY = ((rand() % 2 == 0) ? 1.0f : -1.0f) * (1.4f + stage * 0.3f);
+          }
+
+          void drawSubHud(void) {
+              u16* sPtr = bgGetGfxPtr(bgS);
+              dmaCopy(sub_redBitmap, sPtr, 256 * 192 * 2);
+
+              // 상단 중앙: 현재 스테이지 표시 (흰색 사각형 1~3개)
+              for (int st = 0; st < stage; st++) {
+                  for (int y = 20; y < 32; y++) {
+                      for (int x = 104 + st * 18; x < 116 + st * 18; x++) {
+                          sPtr[y * 256 + x] = RGB15(31, 31, 31) | BIT(15);
+                      }
+                  }
+              }
+
+              // 중단: 내 점수 게이지 (초록색, 최대 15칸)
+              for (int s = 0; s < pScore; s++) {
+                  for (int y = 68; y < 86; y++) {
+                      for (int x = 23 + s * 14; x < 33 + s * 14; x++) {
+                          sPtr[y * 256 + x] = RGB15(0, 31, 0) | BIT(15);
+                      }
+                  }
+              }
+
+              // 하단: 적 점수 게이지 (노란색, 최대 15칸)
+              for (int s = 0; s < eScore; s++) {
+                  for (int y = 118; y < 136; y++) {
+                      for (int x = 23 + s * 14; x < 33 + s * 14; x++) {
+                          sPtr[y * 256 + x] = RGB15(31, 31, 0) | BIT(15);
+                      }
+                  }
+              }
           }
 
           void loadStage(int st) {
-              stage = st; pScore = 0; eScore = 0; pY = 64; eY = 64;
-              setBg(bgM, (st == 1) ? bg1Bitmap : (st == 2 ? bg2Bitmap : bg3Bitmap));
-              setBg(bgS, sub_redBitmap);
+              stage = st;
+              pScore = 0;
+              eScore = 0;
+              pY = 64;
+              eY = 64;
+              if (st == 1) setBg(bgM, bg1Bitmap);
+              else if (st == 2) setBg(bgM, bg2Bitmap);
+              else setBg(bgM, bg3Bitmap);
+              drawSubHud();
               resetBall(1);
           }
 
           void goTitle(void) {
-              state = 0;
+              state = STATE_TITLE;
               setBg(bgM, title_topBitmap);
               setBg(bgS, title_subBitmap);
-          }
-
-          void drawScoreBars(void) {
-              u16* subPtr = bgGetGfxPtr(bgS);
-              dmaCopy(sub_redBitmap, subPtr, 256 * 192 * 2);
-              for (int s = 0; s < pScore; s++) {
-                  for (int y = 60; y < 76; y++) {
-                      for (int x = 23 + s * 14; x < 23 + s * 14 + 10; x++) {
-                          subPtr[y * 256 + x] = RGB15(0, 31, 0) | BIT(15);
-                      }
-                  }
-              }
-              for (int s = 0; s < eScore; s++) {
-                  for (int y = 110; y < 126; y++) {
-                      for (int x = 23 + s * 14; x < 23 + s * 14 + 10; x++) {
-                          subPtr[y * 256 + x] = RGB15(31, 31, 0) | BIT(15);
-                      }
-                  }
-              }
           }
 
           int main(void) {
@@ -116,88 +230,135 @@ jobs:
               oamInit(&oamSub, SpriteMapping_Bmp_1D_128, false);
 
               gP = oamAllocateGfx(&oamMain, SpriteSize_32x64, SpriteColorFormat_Bmp);
-              dmaCopy(playerTiles, gP, 32 * 64 * 2);
-              const void* eTiles[3] = { enemy1Tiles, enemy2Tiles, enemy3Tiles };
+              dmaCopy(playerBitmap, gP, 32 * 64 * 2);
+
+              const void* eBmps[3] = { enemy1Bitmap, enemy2Bitmap, enemy3Bitmap };
               for (int i = 0; i < 3; i++) {
                   gE[i] = oamAllocateGfx(&oamMain, SpriteSize_32x64, SpriteColorFormat_Bmp);
-                  dmaCopy(eTiles[i], gE[i], 32 * 64 * 2);
+                  dmaCopy(eBmps[i], gE[i], 32 * 64 * 2);
               }
-              gBall = oamAllocateGfx(&oamMain, SpriteSize_8x8, SpriteColorFormat_Bmp);
-              for (int i = 0; i < 64; i++) gBall[i] = RGB15(31, 31, 0) | BIT(15);
 
+              gBall = oamAllocateGfx(&oamMain, SpriteSize_8x8, SpriteColorFormat_Bmp);
+              for (int i = 0; i < 64; i++) {
+                  gBall[i] = RGB15(31, 31, 0) | BIT(15);
+              }
+
+              // 하단 '경기 시작' 버튼 메모리 복사 + 하드웨어 불투명 비트(BIT 15) 강제 활성화
               gBtn = oamAllocateGfx(&oamSub, SpriteSize_64x32, SpriteColorFormat_Bmp);
-              dmaCopy(btn_startTiles, gBtn, 64 * 32 * 2);
+              dmaCopy(btn_startBitmap, gBtn, 64 * 32 * 2);
+              for (int i = 0; i < 64 * 32; i++) {
+                  gBtn[i] |= BIT(15);
+              }
 
               goTitle();
+
               while (pmMainLoop()) {
                   scanKeys();
-                  u32 held = keysHeld(), down = keysDown();
-                  touchPosition touch; touchRead(&touch);
+                  u32 held = keysHeld();
+                  u32 down = keysDown();
+                  touchPosition touch;
+                  touchRead(&touch);
 
-                  if (state == 0) {
+                  if (state == STATE_TITLE) {
                       oamSet(&oamSub, 0, 96, 80, 0, 15, SpriteSize_64x32, SpriteColorFormat_Bmp, gBtn, -1, false, false, false, false, false);
                       oamClear(&oamMain, 0, 10);
-                      bool go = (down & KEY_A) || (down & KEY_START) || ((down & KEY_TOUCH) && touch.px >= 70 && touch.px <= 186 && touch.py >= 60 && touch.py <= 130);
-                      if (go) { oamClear(&oamSub, 0, 5); state = 1; loadStage(1); drawScoreBars(); }
-                  } else if (state == 1) {
+
+                      bool startHit = (down & KEY_A) || (down & KEY_START);
+                      if ((down & KEY_TOUCH) && touch.px >= 76 && touch.px <= 180 && touch.py >= 64 && touch.py <= 128) {
+                          startHit = true;
+                      }
+                      if (startHit) {
+                          oamClear(&oamSub, 0, 5);
+                          state = STATE_PLAY;
+                          loadStage(1);
+                      }
+                  } else if (state == STATE_PLAY) {
                       if ((held & KEY_UP) && pY > 0) pY -= 3;
                       if ((held & KEY_DOWN) && pY < 128) pY += 3;
+
                       int eSpd = 1 + stage;
                       if (eY + 32 < (int)bY - 4 && eY < 128) eY += eSpd;
                       else if (eY + 32 > (int)bY + 4 && eY > 0) eY -= eSpd;
 
-                      bX += bVX; bY += bVY;
-                      if (bY <= 0) { bY = 0; bVY = -bVY; }
-                      if (bY >= 184) { bY = 184; bVY = -bVY; }
-                      if (bVX < 0 && bX <= 36 && bX >= 8 && bY + 8 >= pY && bY <= pY + 64) {
-                          bX = 36; bVX = -bVX * 1.03f; bVY += ((bY + 4) - (pY + 32)) * 0.05f;
+                      bX += bVX;
+                      bY += bVY;
+
+                      if (bY <= 0.0f) { bY = 0.0f; bVY = -bVY; }
+                      if (bY >= 184.0f) { bY = 184.0f; bVY = -bVY; }
+
+                      if (bVX < 0.0f && bX <= 36.0f && bX >= 8.0f && bY + 8.0f >= pY && bY <= pY + 64) {
+                          bX = 36.0f;
+                          bVX = -bVX * 1.03f;
+                          bVY += ((bY + 4.0f) - (pY + 32.0f)) * 0.05f;
                       }
-                      if (bVX > 0 && bX + 8 >= 216 && bX <= 244 && bY + 8 >= eY && bY <= eY + 64) {
-                          bX = 208; bVX = -bVX * 1.03f; bVY += ((bY + 4) - (eY + 32)) * 0.05f;
+                      if (bVX > 0.0f && bX + 8.0f >= 216.0f && bX <= 244.0f && bY + 8.0f >= eY && bY <= eY + 64) {
+                          bX = 208.0f;
+                          bVX = -bVX * 1.03f;
+                          bVY += ((bY + 4.0f) - (eY + 32.0f)) * 0.05f;
                       }
 
-                      if (bX < 0) {
-                          if (++eScore >= 15) {
-                              state = 3; timer = 3000; setBg(bgM, loseBitmap); setBg(bgS, sub_redBitmap); oamClear(&oamMain, 0, 10);
-                          } else { resetBall(1); drawScoreBars(); }
-                      } else if (bX > 256) {
-                          if (++pScore >= 15) {
-                              if (stage < 3) { loadStage(stage + 1); drawScoreBars(); }
-                              else { state = 2; timer = 3000; setBg(bgM, winBitmap); setBg(bgS, sub_redBitmap); oamClear(&oamMain, 0, 10); }
-                          } else { resetBall(-1); drawScoreBars(); }
+                      if (bX < 0.0f) {
+                          eScore++;
+                          if (eScore >= 15) {
+                              state = STATE_LOSE;
+                              timer = 3000;
+                              setBg(bgM, loseBitmap);
+                              setBg(bgS, sub_redBitmap);
+                              oamClear(&oamMain, 0, 10);
+                          } else {
+                              resetBall(1);
+                              drawSubHud();
+                          }
+                      } else if (bX > 256.0f) {
+                          pScore++;
+                          if (pScore >= 15) {
+                              if (stage < 3) {
+                                  loadStage(stage + 1);
+                              } else {
+                                  state = STATE_WIN;
+                                  timer = 3000;
+                                  setBg(bgM, winBitmap);
+                                  setBg(bgS, sub_redBitmap);
+                                  oamClear(&oamMain, 0, 10);
+                              }
+                          } else {
+                              resetBall(-1);
+                              drawSubHud();
+                          }
                       }
 
-                      if (state == 1) {
+                      if (state == STATE_PLAY) {
                           oamSet(&oamMain, 0, 8, pY, 0, 15, SpriteSize_32x64, SpriteColorFormat_Bmp, gP, -1, false, false, false, false, false);
                           oamSet(&oamMain, 1, 216, eY, 0, 15, SpriteSize_32x64, SpriteColorFormat_Bmp, gE[stage - 1], -1, false, false, false, false, false);
                           oamSet(&oamMain, 2, (int)bX, (int)bY, 0, 15, SpriteSize_8x8, SpriteColorFormat_Bmp, gBall, -1, false, false, false, false, false);
                       }
                   } else {
-                      oamClear(&oamMain, 0, 10); oamClear(&oamSub, 0, 5);
-                      if (--timer <= 0 || (down & KEY_START)) goTitle();
+                      oamClear(&oamMain, 0, 10);
+                      oamClear(&oamSub, 0, 5);
+                      timer--;
+                      if (timer <= 0 || (down & KEY_START)) {
+                          goTitle();
+                      }
                   }
-                  swiWaitForVBlank(); oamUpdate(&oamMain); oamUpdate(&oamSub);
+
+                  swiWaitForVBlank();
+                  oamUpdate(&oamMain);
+                  oamUpdate(&oamSub);
               }
               return 0;
           }
           EOF
 
-          # 4. Makefile 타이틀/아이콘 덮어쓰기 및 빌드
+          # 4. Makefile 내부 아이콘/타이틀 항목 직접 치환 후 빌드
           cd ds_project
-          cat << 'EOF' >> Makefile
-          APP_TITLE := Seo Jeong yun Phong Gay
-          APP_SUBTITLE1 := 3-Stage Pong Game
-          APP_SUBTITLE2 := Seo Jung yoon Company
-          GAME_TITLE := Seo Jeong yun Phong Gay
-          GAME_SUBTITLE1 := 3-Stage Pong Game
-          GAME_SUBTITLE2 := Seo Jung yoon Company
-          EOF
-
           ICON_FILE=$(find .. -maxdepth 2 -iname "*icon*.png" -not -path '*/.*' -not -path '../ds_project*' | head -n 1)
           if [ -n "$ICON_FILE" ]; then
             cp "$ICON_FILE" icon.png
-            echo "ICON := icon.png" >> Makefile
+            sed -i 's|.*ICON.*:=.*|ICON := icon.png|' Makefile
           fi
+          sed -i 's|.*APP_TITLE.*:=.*|APP_TITLE := Seo Jeong yun Phong Gay|' Makefile
+          sed -i 's|.*APP_SUBTITLE1.*:=.*|APP_SUBTITLE1 := 3-Stage Pong Game|' Makefile
+          sed -i 's|.*APP_SUBTITLE2.*:=.*|APP_SUBTITLE2 := Seo Jung yoon Company|' Makefile
 
           make
           cp *.nds ../seojungyoon_pong.nds
