@@ -15,17 +15,14 @@ jobs:
           export DEVKITARM=${DEVKITPRO}/devkitARM
           export PATH=${DEVKITARM}/bin:${DEVKITPRO}/tools/bin:$PATH
 
-          # 0. 모든 PNG(RGB, RGBA, 팔레트 인덱스 포함)를 오차 없는 표준 24비트 규격으로 강제 변환
+          # 0. 이미지 크기 정렬 + 캐릭터 바깥 배경만 마젠타(#FF00FF)로 분리해 내부 흰색 보존
           python3 - << 'PYEOF'
           import os, zlib, struct
+          from collections import deque
 
-          def fix_png(path, nw, nh):
-              if not os.path.exists(path):
-                  return
+          def read_png(path):
               with open(path, 'rb') as f:
                   d = f.read()
-              if d[:8] != b'\x89PNG\r\n\x1a\n':
-                  return
               pos, idat, plte = 8, bytearray(), b''
               w = h = bd = ct = 0
               while pos < len(d):
@@ -38,83 +35,130 @@ jobs:
                       plte = c
                   elif tp == b'IDAT':
                       idat.extend(c)
-              if bd != 8 or ct not in (2, 3, 6):
-                  return
               bpp = 3 if ct == 2 else (4 if ct == 6 else 1)
               raw = zlib.decompress(bytes(idat))
               st = w * bpp
-              rows = []
-              prev = bytearray(st)
-              idx = 0
+              rows, prev, idx = [], bytearray(st), 0
               for y in range(h):
-                  ft = raw[idx]
-                  idx += 1
-                  row = bytearray(raw[idx:idx+st])
-                  idx += st
+                  ft = raw[idx]; idx += 1
+                  row = bytearray(raw[idx:idx+st]); idx += st
                   for i in range(st):
                       a = row[i-bpp] if i >= bpp else 0
                       b = prev[i]
                       c = prev[i-bpp] if i >= bpp else 0
-                      if ft == 1:
-                          row[i] = (row[i] + a) & 255
-                      elif ft == 2:
-                          row[i] = (row[i] + b) & 255
-                      elif ft == 3:
-                          row[i] = (row[i] + ((a + b) >> 1)) & 255
+                      if ft == 1: row[i] = (row[i] + a) & 255
+                      elif ft == 2: row[i] = (row[i] + b) & 255
+                      elif ft == 3: row[i] = (row[i] + ((a + b) >> 1)) & 255
                       elif ft == 4:
                           p = a + b - c
                           pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
                           pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
                           row[i] = (row[i] + pr) & 255
-                  rows.append(row)
-                  prev = row
-              out = bytearray()
-              for ny in range(nh):
-                  out.append(0)
-                  src = rows[min(h - 1, int(ny * h / nh))]
-                  for nx in range(nw):
-                      ox = min(w - 1, int(nx * w / nw)) * bpp
+                  rows.append(row); prev = row
+              rgba = []
+              for y in range(h):
+                  r_line = []
+                  src = rows[y]
+                  for x in range(w):
+                      ox = x * bpp
                       if ct == 3:
                           pi = src[ox] * 3
-                          out.extend(plte[pi:pi+3] if pi + 3 <= len(plte) else b'\xff\xff\xff')
-                      elif ct == 6 and src[ox+3] < 128:
-                          out.extend(b'\xff\xff\xff')
+                          rgb = tuple(plte[pi:pi+3]) if pi + 3 <= len(plte) else (255, 255, 255)
+                          r_line.append((rgb[0], rgb[1], rgb[2], 255))
+                      elif ct == 6:
+                          r_line.append((src[ox], src[ox+1], src[ox+2], src[ox+3]))
                       else:
-                          out.extend(src[ox:ox+3])
+                          r_line.append((src[ox], src[ox+1], src[ox+2], 255))
+                  rgba.append(r_line)
+              return w, h, rgba
+
+          def write_rgb_png(path, w, h, grid):
+              out = bytearray()
+              for y in range(h):
+                  out.append(0)
+                  for x in range(w):
+                      r, g, b = grid[y][x]
+                      out.extend(bytes((r, g, b)))
               mk = lambda t, b: struct.pack('>I', len(b)) + t + b + struct.pack('>I', zlib.crc32(t + b) & 0xffffffff)
-              ihdr = struct.pack('>IIBBBBB', nw, nh, 8, 2, 0, 0, 0)
+              ihdr = struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)
               with open(path, 'wb') as f:
                   f.write(b'\x89PNG\r\n\x1a\n' + mk(b'IHDR', ihdr) + mk(b'IDAT', zlib.compress(bytes(out))) + mk(b'IEND', b''))
 
+          def process_bg(path, nw, nh):
+              if not os.path.exists(path): return
+              w, h, rgba = read_png(path)
+              grid = []
+              for ny in range(nh):
+                  oy = min(h - 1, int(ny * h / nh))
+                  row = []
+                  for nx in range(nw):
+                      ox = min(w - 1, int(nx * w / nw))
+                      r, g, b, a = rgba[oy][ox]
+                      row.append((255, 255, 255) if a < 128 else (r, g, b))
+                  grid.append(row)
+              write_rgb_png(path, nw, nh, grid)
+
+          def process_sprite(path, nw, nh):
+              if not os.path.exists(path): return
+              w, h, rgba = read_png(path)
+              scaled = [[rgba[min(h - 1, int(ny * h / nh))][min(w - 1, int(nx * w / nw))] for nx in range(nw)] for ny in range(nh)]
+              visited = [[False] * nw for _ in range(nh)]
+              q = deque()
+              def is_bg(r, g, b, a):
+                  return a < 128 or (r >= 245 and g >= 245 and b >= 245)
+              for x in range(nw):
+                  for y in (0, nh - 1):
+                      if not visited[y][x] and is_bg(*scaled[y][x]):
+                          visited[y][x] = True; q.append((x, y))
+              for y in range(nh):
+                  for x in (0, nw - 1):
+                      if not visited[y][x] and is_bg(*scaled[y][x]):
+                          visited[y][x] = True; q.append((x, y))
+              while q:
+                  cx, cy = q.popleft()
+                  for dx, dy in ((1,0),(-1,0),(0,1),(0,-1)):
+                      nx, ny = cx + dx, cy + dy
+                      if 0 <= nx < nw and 0 <= ny < nh and not visited[ny][nx]:
+                          if is_bg(*scaled[ny][nx]):
+                              visited[ny][nx] = True; q.append((nx, ny))
+              grid = []
+              for y in range(nh):
+                  row = []
+                  for x in range(nw):
+                      if visited[y][x]:
+                          row.append((255, 0, 255))
+                      else:
+                          r, g, b, a = scaled[y][x]
+                          if r == 255 and g == 0 and b == 255: g = 1
+                          row.append((255, 255, 255) if a < 128 else (r, g, b))
+                  grid.append(row)
+              write_rgb_png(path, nw, nh, grid)
+
           for f in ['title_top.png', 'title_sub.png', 'sub_red.png', 'bg1.png', 'bg2.png', 'bg3.png', 'win.png', 'lose.png']:
-              fix_png(f, 256, 192)
+              process_bg(f, 256, 192)
           for f in ['player.png', 'enemy1.png', 'enemy2.png', 'enemy3.png']:
-              fix_png(f, 32, 64)
-          fix_png('btn_start.png', 64, 32)
+              process_sprite(f, 32, 64)
+          process_bg('btn_start.png', 64, 32)
           for cand in os.listdir('.'):
               if 'icon' in cand.lower() and cand.lower().endswith('.png'):
-                  fix_png(cand, 32, 32)
+                  process_bg(cand, 32, 32)
           PYEOF
 
           cp -r /opt/devkitpro/examples/nds/templates/arm9 ./ds_project
           rm -rf ds_project/source/*
 
-          # 1. 배경 이미지 8장 변환 (256x192, 불투명 16비트 비트맵)
           for img in title_top title_sub sub_red bg1 bg2 bg3 win lose; do
             grit ${img}.png -gb -gB16 -gT! -p! -ftc -o ds_project/source/${img}
           done
-
-          # 2. 캐릭터 스프라이트 변환 (32x64, 흰색 배경 투명 처리)
           for spr in player enemy1 enemy2 enemy3; do
-            grit ${spr}.png -gb -gB16 -gTFFFFFF -p! -ftc -o ds_project/source/${spr}
+            grit ${spr}.png -gb -gB16 -gTFF00FF -p! -ftc -o ds_project/source/${spr}
           done
-
-          # 3. 경기 시작 버튼 변환 (64x32, 불투명 16비트 비트맵)
           grit btn_start.png -gb -gB16 -gT! -p! -ftc -o ds_project/source/btn_start
 
           cat << 'EOF' > ds_project/source/main.c
           #include <nds.h>
           #include <stdlib.h>
+          #include <math.h>
           #include "title_top.h"
           #include "title_sub.h"
           #include "sub_red.h"
@@ -145,7 +189,15 @@ jobs:
           float bX = 124.0f;
           float bY = 92.0f;
           float bVX = 2.5f;
-          float bVY = 1.8f;
+          float bVY = 1.5f;
+
+          // 코나미 커맨드 상태 (위, 위, 아래, 아래, 좌, 우, 좌, 우, B, A)
+          const u32 konamiSeq[10] = {
+              KEY_UP, KEY_UP, KEY_DOWN, KEY_DOWN,
+              KEY_LEFT, KEY_RIGHT, KEY_LEFT, KEY_RIGHT,
+              KEY_B, KEY_A
+          };
+          int konamiIdx = 0;
 
           int bgM, bgS;
           u16 *gP, *gE[3], *gBtn, *gBall;
@@ -154,19 +206,31 @@ jobs:
               dmaCopy(bmp, bgGetGfxPtr(id), 256 * 192 * 2);
           }
 
+          float getStageBallSpeed(void) {
+              return 2.6f + (stage - 1) * 0.45f;
+          }
+
+          void normalizeBallSpeed(void) {
+              float target = getStageBallSpeed();
+              float len = sqrtf(bVX * bVX + bVY * bVY);
+              if (len > 0.001f) {
+                  bVX = (bVX / len) * target;
+                  bVY = (bVY / len) * target;
+              }
+          }
+
           void resetBall(int dir) {
               bX = 124.0f;
               bY = 92.0f;
-              float spd = 2.2f + stage * 0.45f;
-              bVX = (dir > 0) ? spd : -spd;
-              bVY = ((rand() % 2 == 0) ? 1.0f : -1.0f) * (1.4f + stage * 0.3f);
+              bVX = (dir > 0) ? 1.0f : -1.0f;
+              bVY = (rand() % 2 == 0) ? 0.55f : -0.55f;
+              normalizeBallSpeed();
           }
 
           void drawSubHud(void) {
               u16* sPtr = bgGetGfxPtr(bgS);
               dmaCopy(sub_redBitmap, sPtr, 256 * 192 * 2);
 
-              // 상단 중앙: 현재 스테이지 표시 (흰색 사각형 1~3개)
               for (int st = 0; st < stage; st++) {
                   for (int y = 20; y < 32; y++) {
                       for (int x = 104 + st * 18; x < 116 + st * 18; x++) {
@@ -175,8 +239,8 @@ jobs:
                   }
               }
 
-              // 중단: 내 점수 게이지 (초록색, 최대 15칸)
-              for (int s = 0; s < pScore; s++) {
+              int pShow = (pScore > 15) ? 15 : pScore;
+              for (int s = 0; s < pShow; s++) {
                   for (int y = 68; y < 86; y++) {
                       for (int x = 23 + s * 14; x < 33 + s * 14; x++) {
                           sPtr[y * 256 + x] = RGB15(0, 31, 0) | BIT(15);
@@ -184,8 +248,8 @@ jobs:
                   }
               }
 
-              // 하단: 적 점수 게이지 (노란색, 최대 15칸)
-              for (int s = 0; s < eScore; s++) {
+              int eShow = (eScore > 15) ? 15 : eScore;
+              for (int s = 0; s < eShow; s++) {
                   for (int y = 118; y < 136; y++) {
                       for (int x = 23 + s * 14; x < 33 + s * 14; x++) {
                           sPtr[y * 256 + x] = RGB15(31, 31, 0) | BIT(15);
@@ -200,6 +264,7 @@ jobs:
               eScore = 0;
               pY = 64;
               eY = 64;
+              konamiIdx = 0;
               if (st == 1) setBg(bgM, bg1Bitmap);
               else if (st == 2) setBg(bgM, bg2Bitmap);
               else setBg(bgM, bg3Bitmap);
@@ -209,8 +274,37 @@ jobs:
 
           void goTitle(void) {
               state = STATE_TITLE;
+              konamiIdx = 0;
               setBg(bgM, title_topBitmap);
               setBg(bgS, title_subBitmap);
+          }
+
+          void checkKonami(u32 down) {
+              u32 relevant = down & (KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_B | KEY_A);
+              if (!relevant) return;
+
+              if (relevant == konamiSeq[konamiIdx]) {
+                  konamiIdx++;
+                  if (konamiIdx >= 10) {
+                      konamiIdx = 0;
+                      pScore += 14;
+                      if (pScore >= 15) {
+                          if (stage < 3) {
+                              loadStage(stage + 1);
+                          } else {
+                              state = STATE_WIN;
+                              timer = 3000;
+                              setBg(bgM, winBitmap);
+                              setBg(bgS, sub_redBitmap);
+                              oamClear(&oamMain, 0, 10);
+                          }
+                      } else {
+                          drawSubHud();
+                      }
+                  }
+              } else {
+                  konamiIdx = (relevant == konamiSeq[0]) ? 1 : 0;
+              }
           }
 
           int main(void) {
@@ -243,7 +337,6 @@ jobs:
                   gBall[i] = RGB15(31, 31, 0) | BIT(15);
               }
 
-              // 하단 '경기 시작' 버튼 메모리 복사 + 하드웨어 불투명 비트(BIT 15) 강제 활성화
               gBtn = oamAllocateGfx(&oamSub, SpriteSize_64x32, SpriteColorFormat_Bmp);
               dmaCopy(btn_startBitmap, gBtn, 64 * 32 * 2);
               for (int i = 0; i < 64 * 32; i++) {
@@ -273,6 +366,14 @@ jobs:
                           loadStage(1);
                       }
                   } else if (state == STATE_PLAY) {
+                      checkKonami(down);
+                      if (state != STATE_PLAY) {
+                          swiWaitForVBlank();
+                          oamUpdate(&oamMain);
+                          oamUpdate(&oamSub);
+                          continue;
+                      }
+
                       if ((held & KEY_UP) && pY > 0) pY -= 3;
                       if ((held & KEY_DOWN) && pY < 128) pY += 3;
 
@@ -286,15 +387,20 @@ jobs:
                       if (bY <= 0.0f) { bY = 0.0f; bVY = -bVY; }
                       if (bY >= 184.0f) { bY = 184.0f; bVY = -bVY; }
 
+                      // 일정한 속도를 유지하며 반사 각도만 조절
                       if (bVX < 0.0f && bX <= 36.0f && bX >= 8.0f && bY + 8.0f >= pY && bY <= pY + 64) {
                           bX = 36.0f;
-                          bVX = -bVX * 1.03f;
-                          bVY += ((bY + 4.0f) - (pY + 32.0f)) * 0.05f;
+                          float offset = ((bY + 4.0f) - (pY + 32.0f)) / 32.0f;
+                          bVX = 1.0f;
+                          bVY = offset * 0.85f;
+                          normalizeBallSpeed();
                       }
                       if (bVX > 0.0f && bX + 8.0f >= 216.0f && bX <= 244.0f && bY + 8.0f >= eY && bY <= eY + 64) {
                           bX = 208.0f;
-                          bVX = -bVX * 1.03f;
-                          bVY += ((bY + 4.0f) - (eY + 32.0f)) * 0.05f;
+                          float offset = ((bY + 4.0f) - (eY + 32.0f)) / 32.0f;
+                          bVX = -1.0f;
+                          bVY = offset * 0.85f;
+                          normalizeBallSpeed();
                       }
 
                       if (bX < 0.0f) {
@@ -315,7 +421,7 @@ jobs:
                               if (stage < 3) {
                                   loadStage(stage + 1);
                               } else {
-                                  state = STATE_WIN;
+                                                                state = STATE_WIN;
                                   timer = 3000;
                                   setBg(bgM, winBitmap);
                                   setBg(bgS, sub_redBitmap);
@@ -349,19 +455,30 @@ jobs:
           }
           EOF
 
-          # 4. Makefile 내부 아이콘/타이틀 항목 직접 치환 후 빌드
+          # 4. Makefile 빌드 후 ndstool로 배너 텍스트 3줄과 아이콘을 .nds 헤더에 직접 재기록
           cd ds_project
           ICON_FILE=$(find .. -maxdepth 2 -iname "*icon*.png" -not -path '*/.*' -not -path '../ds_project*' | head -n 1)
           if [ -n "$ICON_FILE" ]; then
             cp "$ICON_FILE" icon.png
             sed -i 's|.*ICON.*:=.*|ICON := icon.png|' Makefile
           fi
-          sed -i 's|.*APP_TITLE.*:=.*|APP_TITLE := Seo Jeong yun Phong Gay|' Makefile
-          sed -i 's|.*APP_SUBTITLE1.*:=.*|APP_SUBTITLE1 := 3-Stage Pong Game|' Makefile
-          sed -i 's|.*APP_SUBTITLE2.*:=.*|APP_SUBTITLE2 := Seo Jung yoon Company|' Makefile
-
           make
+
           cp *.nds ../seojungyoon_pong.nds
+          cd ..
+
+          mkdir -p repack
+          ndstool -x seojungyoon_pong.nds \
+            -9 repack/arm9.bin \
+            -7 repack/arm7.bin \
+            -h repack/header.bin \
+            -b repack/banner.bin
+
+          ndstool -c seojungyoon_pong.nds \
+            -9 repack/arm9.bin \
+            -7 repack/arm7.bin \
+            -h repack/header.bin \
+            -b repack/banner.bin "Seo Jeong yun Phong Gay;3-Stage Pong Game;Seo Jung yoon Company"
 
       - name: Upload NDS File
         uses: actions/upload-artifact@v5
