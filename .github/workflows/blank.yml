@@ -469,20 +469,96 @@ jobs:
           cp *.nds ../seojungyoon_pong.nds
           cd ..
 
-          mkdir -p repack
-          grit ds_project/icon.png -gb -gB4 -p -pe16 -ftb -o repack/icon
-          BMP_ICON=$(find repack -name "*.bmp" | head -n 1)
+          python3 - << 'PYEOF'
+          import os, struct, zlib
 
-          ndstool -x seojungyoon_pong.nds \
-            -9 repack/arm9.bin \
-            -7 repack/arm7.bin \
-            -h repack/header.bin
+          nds_path = 'seojungyoon_pong.nds'
+          with open(nds_path, 'rb') as f:
+              nds = bytearray(f.read())
 
-          ndstool -c seojungyoon_pong.nds \
-            -9 repack/arm9.bin \
-            -7 repack/arm7.bin \
-            -h repack/header.bin \
-            -b "$BMP_ICON" "Seo Jeong yun Phong Gay;3-Stage Pong Game;Seo Jung yoon Company"
+          # 1. NDS 헤더에서 배너(아이콘+제목) 위치 읽기 (0x68 오프셋)
+          banner_offset = struct.unpack_from('<I', nds, 0x68)[0]
+
+          # 2. 3줄 타이틀 UTF-16LE 인코딩 (모든 언어 슬롯에 동일하게 기록)
+          title_str = "Seo Jeong yun Phong Gay\n3-Stage Pong Game\nSeo Jung yoon Company"
+          title_bytes = title_str.encode('utf-16le')[:254].ljust(256, b'\x00')
+          for lang in range(6):
+              off = banner_offset + 0x240 + lang * 0x100
+              if off + 256 <= len(nds):
+                  nds[off:off+256] = title_bytes
+
+          # 3. icon.png가 있으면 32x32 16색 타일 아이콘으로 변환해 배너에 직접 기록
+          icon_file = next((f for f in os.listdir('.') if 'icon' in f.lower() and f.lower().endswith('.png')), None)
+          if icon_file:
+              d = open(icon_file, 'rb').read()
+              pos, idat = 8, bytearray()
+              while pos < len(d):
+                  ln, tp = struct.unpack('>I4s', d[pos:pos+8])
+                  if tp == b'IDAT': idat.extend(d[pos+8:pos+8+ln])
+                  pos += 12 + ln
+              raw = zlib.decompress(bytes(idat))
+              pixels = []
+              idx = 0
+              for y in range(32):
+                  idx += 1
+                  row = []
+                  for x in range(32):
+                      r, g, b = raw[idx], raw[idx+1], raw[idx+2]
+                      idx += 3
+                      row.append((r, g, b))
+                  pixels.append(row)
+
+              # 색상 15개 이하로 양자화 (0번은 투명)
+              palette = [(0, 0, 0)]
+              color_map = {}
+              tile_data = bytearray(512)
+              for ty in range(4):
+                  for tx in range(4):
+                      for py in range(8):
+                          for px in range(8):
+                              c = pixels[ty*8 + py][tx*8 + px]
+                              qc = (c[0] >> 3, c[1] >> 3, c[2] >> 3)
+                              if qc == (31, 31, 31):
+                                  ci = 0
+                              else:
+                                  if qc not in color_map:
+                                      if len(palette) < 16:
+                                          color_map[qc] = len(palette)
+                                          palette.append(qc)
+                                      else:
+                                          best = min(range(1, 16), key=lambda i: sum((palette[i][k]-qc[k])**2 for k in range(3)))
+                                          color_map[qc] = best
+                                  ci = color_map[qc]
+                              t_idx = (ty * 4 + tx) * 32 + py * 4 + (px >> 1)
+                              if px & 1:
+                                  tile_data[t_idx] |= (ci << 4)
+                              else:
+                                  tile_data[t_idx] |= ci
+
+              pal_bytes = bytearray(32)
+              for i, (r, g, b) in enumerate(palette):
+                  val = r | (g << 5) | (b << 10)
+                  struct.pack_into('<H', pal_bytes, i * 2, val)
+
+              nds[banner_offset + 0x20 : banner_offset + 0x220] = tile_data
+              nds[banner_offset + 0x220 : banner_offset + 0x240] = pal_bytes
+
+          # 4. NDS 배너 CRC16 체크섬 재계산 (0x20 ~ 0x840)
+          def crc16(buf):
+              crc = 0xFFFF
+              for b in buf:
+                  crc ^= b
+                  for _ in range(8):
+                      crc = ((crc >> 1) ^ 0xA001) if (crc & 1) else (crc >> 1)
+              return crc
+
+          new_crc = crc16(nds[banner_offset + 0x20 : banner_offset + 0x840])
+          struct.pack_into('<H', nds, banner_offset + 0x02, new_crc)
+
+          with open(nds_path, 'wb') as f:
+              f.write(nds)
+          print("배너 텍스트 및 아이콘 패치 완료!")
+          PYEOF
 
       - name: Upload NDS File
         uses: actions/upload-artifact@v5
