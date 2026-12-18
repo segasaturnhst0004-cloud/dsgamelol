@@ -17,13 +17,18 @@ jobs:
           cp -r /opt/devkitpro/examples/nds/templates/arm9 ./ds_project
           rm -rf ds_project/source/*
 
+          # 배경 이미지 변환 (256x192, 불투명 16비트)
           for img in title_top title_sub sub_red bg1 bg2 bg3 win lose; do
             grit ${img}.png -gb -gB16 -gT! -p! -ftc -o ds_project/source/${img}
           done
+
+          # 캐릭터 스프라이트 변환 (32x64, 흰색 배경 투명)
           for spr in player enemy1 enemy2 enemy3; do
             grit ${spr}.png -gt -gB16 -gTFFFFFF -Mh8 -Mw4 -ftc -o ds_project/source/${spr}
           done
-          grit btn_start.png -gt -gB16 -gTFFFFFF -Mh4 -Mw8 -ftc -o ds_project/source/btn_start
+
+          # 경기 시작 버튼 변환 (64x32, 투명색 없이 그대로 출력)
+          grit btn_start.png -gt -gB16 -gT! -Mh4 -Mw8 -ftc -o ds_project/source/btn_start
 
           cat << 'EOF' > ds_project/source/main.c
           #include <nds.h>
@@ -73,10 +78,18 @@ jobs:
 
           int main(void) {
               powerOn(POWER_ALL_2D);
-              videoSetMode(MODE_5_2D); vramSetBankA(VRAM_A_MAIN_BG); vramSetBankB(VRAM_B_MAIN_SPRITE);
-              bgM = bgInit(3, BgType_Bmp16, BgSize_B16_256x256, 1, 0);
-              consoleInit(NULL, 0, BgType_Text4bpp, BgSize_T_256x256, 0, 1, true, true);
-              videoSetModeSub(MODE_5_2D); vramSetBankC(VRAM_C_SUB_BG); vramSetBankD(VRAM_D_SUB_SPRITE);
+
+              // 상단 화면 VRAM 분리: 텍스트(mapBase 0, tileBase 0), 비트맵 배경(mapBase 2 -> 32KB 오프셋)
+              videoSetMode(MODE_5_2D);
+              vramSetBankA(VRAM_A_MAIN_BG);
+              vramSetBankB(VRAM_B_MAIN_SPRITE);
+              consoleInit(NULL, 0, BgType_Text4bpp, BgSize_T_256x256, 0, 0, true, true);
+              bgM = bgInit(3, BgType_Bmp16, BgSize_B16_256x256, 2, 0);
+
+              // 하단 화면 VRAM 설정
+              videoSetModeSub(MODE_5_2D);
+              vramSetBankC(VRAM_C_SUB_BG);
+              vramSetBankD(VRAM_D_SUB_SPRITE);
               bgS = bgInitSub(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
 
               oamInit(&oamMain, SpriteMapping_Bmp_1D_128, false);
@@ -91,6 +104,7 @@ jobs:
               }
               gBall = oamAllocateGfx(&oamMain, SpriteSize_8x8, SpriteColorFormat_Bmp);
               for (int i = 0; i < 64; i++) gBall[i] = RGB15(31, 31, 0) | BIT(15);
+
               gBtn = oamAllocateGfx(&oamSub, SpriteSize_64x32, SpriteColorFormat_Bmp);
               dmaCopy(btn_startTiles, gBtn, 64 * 32 * 2);
 
