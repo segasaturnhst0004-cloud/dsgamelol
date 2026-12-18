@@ -212,12 +212,14 @@ jobs:
 
           void normalizeBallSpeed(void) {
               float target = getStageBallSpeed();
-              float len = sqrtf(bVX * bVX + bVY * bVY);
+              float sq = bVX * bVX + bVY * bVY;
+              float len = (sq > 0.001f) ? (float)sqrtf32(floattof32(sq)) / 4096.0f : 1.0f;
               if (len > 0.001f) {
                   bVX = (bVX / len) * target;
                   bVY = (bVY / len) * target;
               }
           }
+
 
           void resetBall(int dir) {
               bX = 124.0f;
