@@ -27,8 +27,14 @@ jobs:
             grit ${spr}.png -gt -gB16 -gTFFFFFF -Mh8 -Mw4 -ftc -o ds_project/source/${spr}
           done
 
-          # 3. 경기 시작 버튼 변환 (64x32, 투명색 없이 16비트 비트맵)
+          # 3. 경기 시작 버튼 변환 (64x32)
           grit btn_start.png -gt -gB16 -gT00FF00 -Mh4 -Mw8 -ftc -o ds_project/source/btn_start
+
+          # 4. 올려둔 아이콘이 있으면 템플릿 기본 아이콘(icon.png)에 덮어쓰기
+          ICON_FILE=$(find . -maxdepth 2 -iname "*icon*.png" -not -path '*/.*' -not -path './ds_project*' | head -n 1)
+          if [ -n "$ICON_FILE" ]; then
+            cp "$ICON_FILE" ds_project/icon.png
+          fi
 
           cat << 'EOF' > ds_project/source/main.c
           #include <nds.h>
@@ -163,28 +169,17 @@ jobs:
           }
           EOF
 
-          # 4. 컴파일 후 ndstool로 아이콘과 게임명/제작사를 직접 강제 포장!
+          # 5. Makefile 안의 제목 변수를 찾아 정확히 교체 후 make 실행
           cd ds_project
+          sed -i 's|^APP_TITLE.*|APP_TITLE := Seo Jeong yun Phong Gay|' Makefile
+          sed -i 's|^APP_SUBTITLE1.*|APP_SUBTITLE1 := 3-Stage Pong Game|' Makefile
+          sed -i 's|^APP_SUBTITLE2.*|APP_SUBTITLE2 := Seo Jung yoon Company|' Makefile
+          sed -i 's|^GAME_TITLE.*|GAME_TITLE := Seo Jeong yun Phong Gay|' Makefile
+          sed -i 's|^GAME_SUBTITLE1.*|GAME_SUBTITLE1 := 3-Stage Pong Game|' Makefile
+          sed -i 's|^GAME_SUBTITLE2.*|GAME_SUBTITLE2 := Seo Jung yoon Company|' Makefile
+
           make
-          cd ..
-
-          ICON_OPT=""
-          ICON_FILE=$(find . -maxdepth 2 -iname "*icon*.png" -not -path '*/.*' -not -path './ds_project*' | head -n 1)
-          if [ -n "$ICON_FILE" ]; then
-            grit "$ICON_FILE" -gb -gB4 -p -pe16 -ftb -o my_icon
-            BMP_FOUND=$(find . -maxdepth 1 -name "my_icon*.bmp" | head -n 1)
-            if [ -n "$BMP_FOUND" ]; then
-              ICON_OPT="-b $BMP_FOUND"
-            fi
-          fi
-
-          if [ -z "$ICON_OPT" ]; then
-            ICON_OPT="-b ds_project/icon.png"
-          fi
-
-          ndstool -c seojungyoon_pong.nds \
-            -9 ds_project/ds_project.elf \
-            $ICON_OPT "Seo Jeong yun Phong Gay;3-Stage Pong Game;Seo Jung yoon Company"
+          cp *.nds ../seojungyoon_pong.nds
 
       - name: Upload NDS File
         uses: actions/upload-artifact@v5
