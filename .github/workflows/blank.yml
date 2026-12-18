@@ -17,24 +17,18 @@ jobs:
           cp -r /opt/devkitpro/examples/nds/templates/arm9 ./ds_project
           rm -rf ds_project/source/*
 
-          # 배경 이미지 변환 (256x192, 불투명 16비트)
+          # 1. 배경 이미지 변환 (256x192, 불투명 16비트)
           for img in title_top title_sub sub_red bg1 bg2 bg3 win lose; do
             grit ${img}.png -gb -gB16 -gT! -p! -ftc -o ds_project/source/${img}
           done
 
-          # 캐릭터 스프라이트 변환 (32x64, 흰색 배경 투명)
+          # 2. 캐릭터 스프라이트 변환 (32x64, 흰색 배경 투명)
           for spr in player enemy1 enemy2 enemy3; do
             grit ${spr}.png -gt -gB16 -gTFFFFFF -Mh8 -Mw4 -ftc -o ds_project/source/${spr}
           done
 
-          # 경기 시작 버튼 변환 (64x32)
+          # 3. 경기 시작 버튼 변환 (64x32, 투명색 없이 16비트 비트맵)
           grit btn_start.png -gt -gB16 -gT00FF00 -Mh4 -Mw8 -ftc -o ds_project/source/btn_start
-
-          # 아이콘 파일이 있으면 템플릿의 기본 icon.png를 덮어쓰기 (Makefile이 자동 변환)
-          ICON_FILE=$(find . -maxdepth 2 -iname "*icon*.png" -not -path '*/.*' -not -path './ds_project*' | head -n 1)
-          if [ -n "$ICON_FILE" ]; then
-            cp "$ICON_FILE" ds_project/icon.png
-          fi
 
           cat << 'EOF' > ds_project/source/main.c
           #include <nds.h>
@@ -85,16 +79,18 @@ jobs:
           int main(void) {
               powerOn(POWER_ALL_2D);
 
+              // 상단 화면: 순수 16비트 배경 전용 (줄무늬 원천 차단!)
               videoSetMode(MODE_5_2D);
               vramSetBankA(VRAM_A_MAIN_BG);
               vramSetBankB(VRAM_B_MAIN_SPRITE);
-              consoleInit(NULL, 0, BgType_Text4bpp, BgSize_T_256x256, 0, 0, true, true);
-              bgM = bgInit(3, BgType_Bmp16, BgSize_B16_256x256, 2, 0);
+              bgM = bgInit(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
 
+              // 하단 화면: 점수 텍스트(BG0) + 16비트 배경(BG3, mapBase 2 = 32KB 오프셋)
               videoSetModeSub(MODE_5_2D);
               vramSetBankC(VRAM_C_SUB_BG);
               vramSetBankD(VRAM_D_SUB_SPRITE);
-              bgS = bgInitSub(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
+              consoleInit(NULL, 0, BgType_Text4bpp, BgSize_T_256x256, 0, 0, false, true);
+              bgS = bgInitSub(3, BgType_Bmp16, BgSize_B16_256x256, 2, 0);
 
               oamInit(&oamMain, SpriteMapping_Bmp_1D_128, false);
               oamInit(&oamSub, SpriteMapping_Bmp_1D_128, false);
@@ -121,7 +117,7 @@ jobs:
                   if (state == 0) {
                       oamSet(&oamSub, 0, 96, 80, 0, 15, SpriteSize_64x32, SpriteColorFormat_Bmp, gBtn, -1, false, false, false, false, false);
                       oamClear(&oamMain, 0, 10);
-                      bool go = (down & KEY_A) || (down & KEY_START) || ((down & KEY_TOUCH) && touch.px >= 80 && touch.px <= 176 && touch.py >= 65 && touch.py <= 125);
+                      bool go = (down & KEY_A) || (down & KEY_START) || ((down & KEY_TOUCH) && touch.px >= 70 && touch.px <= 186 && touch.py >= 60 && touch.py <= 130);
                       if (go) { oamClear(&oamSub, 0, 5); state = 1; loadStage(1); }
                   } else if (state == 1) {
                       if ((held & KEY_UP) && pY > 0) pY -= 3;
@@ -155,7 +151,7 @@ jobs:
                           oamSet(&oamMain, 0, 8, pY, 0, 15, SpriteSize_32x64, SpriteColorFormat_Bmp, gP, -1, false, false, false, false, false);
                           oamSet(&oamMain, 1, 216, eY, 0, 15, SpriteSize_32x64, SpriteColorFormat_Bmp, gE[stage - 1], -1, false, false, false, false, false);
                           oamSet(&oamMain, 2, (int)bX, (int)bY, 0, 15, SpriteSize_8x8, SpriteColorFormat_Bmp, gBall, -1, false, false, false, false, false);
-                          iprintf("\x1b[0;0H  STAGE %d    %2d : %2d  ", stage, pScore, eScore);
+                          iprintf("\x1b[11;6HSTAGE %d   %2d : %2d", stage, pScore, eScore);
                       }
                   } else {
                       oamClear(&oamMain, 0, 10); oamClear(&oamSub, 0, 5);
@@ -167,16 +163,32 @@ jobs:
           }
           EOF
 
+          # 4. 컴파일 후 ndstool로 아이콘과 게임명/제작사를 직접 강제 포장!
           cd ds_project
-          sed -i 's|^GAME_TITLE.*|GAME_TITLE := Seo Jeong yun Phong Gay|' Makefile
-          sed -i 's|^GAME_SUBTITLE1.*|GAME_SUBTITLE1 := 3-Stage Pong Game|' Makefile
-          sed -i 's|^GAME_SUBTITLE2.*|GAME_SUBTITLE2 := Seo Jung yoon Company|' Makefile
-
           make
-          cp *.nds ../seojungyoon_pong.nds
+          cd ..
+
+          ICON_OPT=""
+          ICON_FILE=$(find . -maxdepth 2 -iname "*icon*.png" -not -path '*/.*' -not -path './ds_project*' | head -n 1)
+          if [ -n "$ICON_FILE" ]; then
+            grit "$ICON_FILE" -gb -gB4 -p -pe16 -ftb -o my_icon
+            BMP_FOUND=$(find . -maxdepth 1 -name "my_icon*.bmp" | head -n 1)
+            if [ -n "$BMP_FOUND" ]; then
+              ICON_OPT="-b $BMP_FOUND"
+            fi
+          fi
+
+          if [ -z "$ICON_OPT" ]; then
+            ICON_OPT="-b ds_project/icon.png"
+          fi
+
+          ndstool -c seojungyoon_pong.nds \
+            -9 ds_project/ds_project.elf \
+            $ICON_OPT "Seo Jeong yun Phong Gay;3-Stage Pong Game;Seo Jung yoon Company"
 
       - name: Upload NDS File
         uses: actions/upload-artifact@v5
         with:
           name: seojungyoon-pong-rom
           path: seojungyoon_pong.nds
+
