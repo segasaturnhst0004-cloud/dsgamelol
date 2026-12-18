@@ -473,14 +473,13 @@ jobs:
           ndstool -x seojungyoon_pong.nds \
             -9 repack/arm9.bin \
             -7 repack/arm7.bin \
-            -h repack/header.bin \
-            -b repack/banner.bin
+            -h repack/header.bin
 
           ndstool -c seojungyoon_pong.nds \
             -9 repack/arm9.bin \
             -7 repack/arm7.bin \
             -h repack/header.bin \
-            -b repack/banner.bin "Seo Jeong yun Phong Gay;3-Stage Pong Game;Seo Jung yoon Company"
+            -b ds_project/icon.png "Seo Jeong yun Phong Gay;3-Stage Pong Game;Seo Jung yoon Company"
 
       - name: Upload NDS File
         uses: actions/upload-artifact@v5
