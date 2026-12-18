@@ -158,7 +158,8 @@ jobs:
           cat << 'EOF' > ds_project/source/main.c
           #include <nds.h>
           #include <stdlib.h>
-          #include <math.h>
+          #include <nds.h>
+          #include <stdlib.h>
           #include "title_top.h"
           #include "title_sub.h"
           #include "sub_red.h"
@@ -185,19 +186,12 @@ jobs:
           int pY = 64;
           int eY = 64;
           int timer = 0;
+          int startCount = 0;
 
           float bX = 124.0f;
           float bY = 92.0f;
-          float bVX = 2.5f;
-          float bVY = 1.5f;
-
-          // 코나미 커맨드 상태 (위, 위, 아래, 아래, 좌, 우, 좌, 우, B, A)
-          const u32 konamiSeq[10] = {
-              KEY_UP, KEY_UP, KEY_DOWN, KEY_DOWN,
-              KEY_LEFT, KEY_RIGHT, KEY_LEFT, KEY_RIGHT,
-              KEY_B, KEY_A
-          };
-          int konamiIdx = 0;
+          float bVX = 2.6f;
+          float bVY = 1.8f;
 
           int bgM, bgS;
           u16 *gP, *gE[3], *gBtn, *gBall;
@@ -206,27 +200,12 @@ jobs:
               dmaCopy(bmp, bgGetGfxPtr(id), 256 * 192 * 2);
           }
 
-          float getStageBallSpeed(void) {
-              return 2.6f + (stage - 1) * 0.45f;
-          }
-
-          void normalizeBallSpeed(void) {
-              float target = getStageBallSpeed();
-              float sq = bVX * bVX + bVY * bVY;
-              float len = (sq > 0.001f) ? (float)sqrtf32(floattof32(sq)) / 4096.0f : 1.0f;
-              if (len > 0.001f) {
-                  bVX = (bVX / len) * target;
-                  bVY = (bVY / len) * target;
-              }
-          }
-
-
           void resetBall(int dir) {
               bX = 124.0f;
               bY = 92.0f;
-              bVX = (dir > 0) ? 1.0f : -1.0f;
-              bVY = (rand() % 2 == 0) ? 0.55f : -0.55f;
-              normalizeBallSpeed();
+              float spd = 2.4f + stage * 0.45f;
+              bVX = (dir > 0) ? spd : -spd;
+              bVY = ((rand() % 2 == 0) ? 1.0f : -1.0f) * (1.5f + stage * 0.35f);
           }
 
           void drawSubHud(void) {
@@ -266,7 +245,7 @@ jobs:
               eScore = 0;
               pY = 64;
               eY = 64;
-              konamiIdx = 0;
+              startCount = 0;
               if (st == 1) setBg(bgM, bg1Bitmap);
               else if (st == 2) setBg(bgM, bg2Bitmap);
               else setBg(bgM, bg3Bitmap);
@@ -276,37 +255,9 @@ jobs:
 
           void goTitle(void) {
               state = STATE_TITLE;
-              konamiIdx = 0;
+              startCount = 0;
               setBg(bgM, title_topBitmap);
               setBg(bgS, title_subBitmap);
-          }
-
-          void checkKonami(u32 down) {
-              u32 relevant = down & (KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_B | KEY_A);
-              if (!relevant) return;
-
-              if (relevant == konamiSeq[konamiIdx]) {
-                  konamiIdx++;
-                  if (konamiIdx >= 10) {
-                      konamiIdx = 0;
-                      pScore += 14;
-                      if (pScore >= 15) {
-                          if (stage < 3) {
-                              loadStage(stage + 1);
-                          } else {
-                              state = STATE_WIN;
-                              timer = 3000;
-                              setBg(bgM, winBitmap);
-                              setBg(bgS, sub_redBitmap);
-                              oamClear(&oamMain, 0, 10);
-                          }
-                      } else {
-                          drawSubHud();
-                      }
-                  }
-              } else {
-                  konamiIdx = (relevant == konamiSeq[0]) ? 1 : 0;
-              }
           }
 
           int main(void) {
@@ -368,7 +319,28 @@ jobs:
                           loadStage(1);
                       }
                   } else if (state == STATE_PLAY) {
-                      checkKonami(down);
+                      // START 버튼 3번 입력 시 내 점수 +14점 치트
+                      if (down & KEY_START) {
+                          startCount++;
+                          if (startCount >= 3) {
+                              startCount = 0;
+                              pScore += 14;
+                              if (pScore >= 15) {
+                                  if (stage < 3) {
+                                      loadStage(stage + 1);
+                                  } else {
+                                      state = STATE_WIN;
+                                      timer = 3000;
+                                      setBg(bgM, winBitmap);
+                                      setBg(bgS, sub_redBitmap);
+                                      oamClear(&oamMain, 0, 10);
+                                  }
+                              } else {
+                                  drawSubHud();
+                              }
+                          }
+                      }
+
                       if (state != STATE_PLAY) {
                           swiWaitForVBlank();
                           oamUpdate(&oamMain);
@@ -389,20 +361,18 @@ jobs:
                       if (bY <= 0.0f) { bY = 0.0f; bVY = -bVY; }
                       if (bY >= 184.0f) { bY = 184.0f; bVY = -bVY; }
 
-                      // 일정한 속도를 유지하며 반사 각도만 조절
+                      // 예전처럼 패들에 맞을 때마다 속도가 빨라지는 방식 (최대 속도 제한만 적용)
                       if (bVX < 0.0f && bX <= 36.0f && bX >= 8.0f && bY + 8.0f >= pY && bY <= pY + 64) {
                           bX = 36.0f;
-                          float offset = ((bY + 4.0f) - (pY + 32.0f)) / 32.0f;
-                          bVX = 1.0f;
-                          bVY = offset * 0.85f;
-                          normalizeBallSpeed();
+                          bVX = -bVX * 1.05f;
+                          if (bVX > 7.5f) bVX = 7.5f;
+                          bVY += ((bY + 4.0f) - (pY + 32.0f)) * 0.06f;
                       }
                       if (bVX > 0.0f && bX + 8.0f >= 216.0f && bX <= 244.0f && bY + 8.0f >= eY && bY <= eY + 64) {
                           bX = 208.0f;
-                          float offset = ((bY + 4.0f) - (eY + 32.0f)) / 32.0f;
-                          bVX = -1.0f;
-                          bVY = offset * 0.85f;
-                          normalizeBallSpeed();
+                          bVX = -bVX * 1.05f;
+                          if (bVX < -7.5f) bVX = -7.5f;
+                          bVY += ((bY + 4.0f) - (eY + 32.0f)) * 0.06f;
                       }
 
                       if (bX < 0.0f) {
@@ -423,7 +393,7 @@ jobs:
                               if (stage < 3) {
                                   loadStage(stage + 1);
                               } else {
-                                                                state = STATE_WIN;
+                                  state = STATE_WIN;
                                   timer = 3000;
                                   setBg(bgM, winBitmap);
                                   setBg(bgS, sub_redBitmap);
@@ -455,6 +425,7 @@ jobs:
               }
               return 0;
           }
+
           EOF
 
           # 4. Makefile 빌드 후 ndstool로 배너 텍스트 3줄과 아이콘을 .nds 헤더에 직접 재기록
