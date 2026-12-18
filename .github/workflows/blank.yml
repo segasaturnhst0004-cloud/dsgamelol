@@ -470,6 +470,9 @@ jobs:
           cd ..
 
           mkdir -p repack
+          grit ds_project/icon.png -gb -gB4 -p -pe16 -ftb -o repack/icon
+          BMP_ICON=$(find repack -name "*.bmp" | head -n 1)
+
           ndstool -x seojungyoon_pong.nds \
             -9 repack/arm9.bin \
             -7 repack/arm7.bin \
@@ -479,7 +482,7 @@ jobs:
             -9 repack/arm9.bin \
             -7 repack/arm7.bin \
             -h repack/header.bin \
-            -b ds_project/icon.png "Seo Jeong yun Phong Gay;3-Stage Pong Game;Seo Jung yoon Company"
+            -b "$BMP_ICON" "Seo Jeong yun Phong Gay;3-Stage Pong Game;Seo Jung yoon Company"
 
       - name: Upload NDS File
         uses: actions/upload-artifact@v5
