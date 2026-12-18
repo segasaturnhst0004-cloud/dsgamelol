@@ -1,4 +1,4 @@
-name: Build NDS ROM
+name: Build NDS Pong Game
 on: [push]
 
 jobs:
@@ -9,51 +9,150 @@ jobs:
       options: --user root
     steps:
       - uses: actions/checkout@v5
-
-      - name: Build Using Official Template
+      - name: Build Pong Game
         run: |
           export DEVKITPRO=/opt/devkitpro
           export DEVKITARM=${DEVKITPRO}/devkitARM
           export PATH=${DEVKITARM}/bin:${DEVKITPRO}/tools/bin:$PATH
-
           cp -r /opt/devkitpro/examples/nds/templates/arm9 ./ds_project
           rm -rf ds_project/source/*
 
-          # -gT! 옵션을 추가해 모든 픽셀의 불투명 비트(0x8000)를 강제로 켬
-          grit uuu.png -gb -gB16 -gT! -p! -ftc -o ds_project/source/uuu
-          grit ddd.png -gb -gB16 -gT! -p! -ftc -o ds_project/source/ddd
+          for img in title_top title_sub sub_red bg1 bg2 bg3 win lose; do
+            grit ${img}.png -gb -gB16 -gT! -p! -ftc -o ds_project/source/${img}
+          done
+          for spr in player enemy1 enemy2 enemy3; do
+            grit ${spr}.png -gt -gB16 -gTFFFFFF -Mh8 -Mw4 -ftc -o ds_project/source/${spr}
+          done
+          grit btn_start.png -gt -gB16 -gTFFFFFF -Mh4 -Mw8 -ftc -o ds_project/source/btn_start
 
           cat << 'EOF' > ds_project/source/main.c
           #include <nds.h>
-          #include "uuu.h"
-          #include "ddd.h"
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include "title_top.h"
+          #include "title_sub.h"
+          #include "sub_red.h"
+          #include "bg1.h"
+          #include "bg2.h"
+          #include "bg3.h"
+          #include "win.h"
+          #include "lose.h"
+          #include "player.h"
+          #include "enemy1.h"
+          #include "enemy2.h"
+          #include "enemy3.h"
+          #include "btn_start.h"
+
+          int state = 0, stage = 1, pScore = 0, eScore = 0, pY = 64, eY = 64, timer = 0;
+          float bX = 124, bY = 92, bVX = 2.5f, bVY = 1.8f;
+          int bgM, bgS;
+          u16 *gP, *gE[3], *gBtn, *gBall;
+
+          void setBg(int id, const unsigned int* bmp) { dmaCopy(bmp, bgGetGfxPtr(id), 256 * 192 * 2); }
+
+          void resetBall(int dir) {
+              bX = 124; bY = 92;
+              float spd = 2.2f + stage * 0.4f;
+              bVX = (dir > 0) ? spd : -spd;
+              bVY = ((rand() % 2) ? 1.0f : -1.0f) * (1.4f + stage * 0.3f);
+          }
+
+          void loadStage(int st) {
+              stage = st; pScore = 0; eScore = 0; pY = 64; eY = 64;
+              setBg(bgM, (st == 1) ? bg1Bitmap : (st == 2 ? bg2Bitmap : bg3Bitmap));
+              setBg(bgS, sub_redBitmap);
+              resetBall(1);
+          }
+
+          void goTitle(void) {
+              state = 0;
+              setBg(bgM, title_topBitmap);
+              setBg(bgS, title_subBitmap);
+              consoleClear();
+          }
 
           int main(void) {
               powerOn(POWER_ALL_2D);
-              videoSetMode(MODE_5_2D);
-              videoSetModeSub(MODE_5_2D);
-              vramSetBankA(VRAM_A_MAIN_BG);
-              vramSetBankC(VRAM_C_SUB_BG);
+              videoSetMode(MODE_5_2D); vramSetBankA(VRAM_A_MAIN_BG); vramSetBankB(VRAM_B_MAIN_SPRITE);
+              bgM = bgInit(3, BgType_Bmp16, BgSize_B16_256x256, 1, 0);
+              consoleInit(NULL, 0, BgType_Text4bpp, BgSize_T_256x256, 0, 1, true, true);
+              videoSetModeSub(MODE_5_2D); vramSetBankC(VRAM_C_SUB_BG); vramSetBankD(VRAM_D_SUB_SPRITE);
+              bgS = bgInitSub(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
 
-              int bgMain = bgInit(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
-              int bgSub = bgInitSub(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
+              oamInit(&oamMain, SpriteMapping_Bmp_1D_128, false);
+              oamInit(&oamSub, SpriteMapping_Bmp_1D_128, false);
 
-              dmaCopy(uuuBitmap, bgGetGfxPtr(bgMain), 256 * 192 * 2);
-              dmaCopy(dddBitmap, bgGetGfxPtr(bgSub), 256 * 192 * 2);
+              gP = oamAllocateGfx(&oamMain, SpriteSize_32x64, SpriteColorFormat_Bmp);
+              dmaCopy(playerTiles, gP, 32 * 64 * 2);
+              const void* eTiles[3] = { enemy1Tiles, enemy2Tiles, enemy3Tiles };
+              for (int i = 0; i < 3; i++) {
+                  gE[i] = oamAllocateGfx(&oamMain, SpriteSize_32x64, SpriteColorFormat_Bmp);
+                  dmaCopy(eTiles[i], gE[i], 32 * 64 * 2);
+              }
+              gBall = oamAllocateGfx(&oamMain, SpriteSize_8x8, SpriteColorFormat_Bmp);
+              for (int i = 0; i < 64; i++) gBall[i] = RGB15(31, 31, 0) | BIT(15);
+              gBtn = oamAllocateGfx(&oamSub, SpriteSize_64x32, SpriteColorFormat_Bmp);
+              dmaCopy(btn_startTiles, gBtn, 64 * 32 * 2);
 
+              goTitle();
               while (pmMainLoop()) {
-                  swiWaitForVBlank();
+                  scanKeys();
+                  u32 held = keysHeld(), down = keysDown();
+                  touchPosition touch; touchRead(&touch);
+
+                  if (state == 0) {
+                      oamSet(&oamSub, 0, 96, 80, 0, 15, SpriteSize_64x32, SpriteColorFormat_Bmp, gBtn, -1, false, false, false, false, false);
+                      oamClear(&oamMain, 0, 10);
+                      bool go = (down & KEY_A) || (down & KEY_START) || ((down & KEY_TOUCH) && touch.px >= 80 && touch.px <= 176 && touch.py >= 65 && touch.py <= 125);
+                      if (go) { oamClear(&oamSub, 0, 5); state = 1; loadStage(1); }
+                  } else if (state == 1) {
+                      if ((held & KEY_UP) && pY > 0) pY -= 3;
+                      if ((held & KEY_DOWN) && pY < 128) pY += 3;
+                      int eSpd = 1 + stage;
+                      if (eY + 32 < (int)bY - 4 && eY < 128) eY += eSpd;
+                      else if (eY + 32 > (int)bY + 4 && eY > 0) eY -= eSpd;
+
+                      bX += bVX; bY += bVY;
+                      if (bY <= 0) { bY = 0; bVY = -bVY; }
+                      if (bY >= 184) { bY = 184; bVY = -bVY; }
+                      if (bVX < 0 && bX <= 36 && bX >= 8 && bY + 8 >= pY && bY <= pY + 64) {
+                          bX = 36; bVX = -bVX * 1.03f; bVY += ((bY + 4) - (pY + 32)) * 0.05f;
+                      }
+                      if (bVX > 0 && bX + 8 >= 216 && bX <= 244 && bY + 8 >= eY && bY <= eY + 64) {
+                          bX = 208; bVX = -bVX * 1.03f; bVY += ((bY + 4) - (eY + 32)) * 0.05f;
+                      }
+
+                      if (bX < 0) {
+                          if (++eScore >= 15) {
+                              state = 3; timer = 3000; setBg(bgM, loseBitmap); setBg(bgS, sub_redBitmap); oamClear(&oamMain, 0, 10); consoleClear();
+                          } else resetBall(1);
+                      } else if (bX > 256) {
+                          if (++pScore >= 15) {
+                              if (stage < 3) loadStage(stage + 1);
+                              else { state = 2; timer = 3000; setBg(bgM, winBitmap); setBg(bgS, sub_redBitmap); oamClear(&oamMain, 0, 10); consoleClear(); }
+                          } else resetBall(-1);
+                      }
+
+                      if (state == 1) {
+                          oamSet(&oamMain, 0, 8, pY, 0, 15, SpriteSize_32x64, SpriteColorFormat_Bmp, gP, -1, false, false, false, false, false);
+                          oamSet(&oamMain, 1, 216, eY, 0, 15, SpriteSize_32x64, SpriteColorFormat_Bmp, gE[stage - 1], -1, false, false, false, false, false);
+                          oamSet(&oamMain, 2, (int)bX, (int)bY, 0, 15, SpriteSize_8x8, SpriteColorFormat_Bmp, gBall, -1, false, false, false, false, false);
+                          iprintf("\x1b[0;0H  STAGE %d    %2d : %2d  ", stage, pScore, eScore);
+                      }
+                  } else {
+                      oamClear(&oamMain, 0, 10); oamClear(&oamSub, 0, 5);
+                      if (--timer <= 0 || (down & KEY_START)) goTitle();
+                  }
+                  swiWaitForVBlank(); oamUpdate(&oamMain); oamUpdate(&oamSub);
               }
               return 0;
           }
           EOF
 
-          cd ds_project
-          make
-          cp *.nds ../my_ds_image.nds
+          cd ds_project && make && cp *.nds ../seojungyoon_pong.nds
 
       - name: Upload NDS File
         uses: actions/upload-artifact@v5
         with:
-          name: my-ds-rom
-          path: my_ds_image.nds
+          name: seojungyoon-pong-rom
+          path: seojungyoon_pong.nds
