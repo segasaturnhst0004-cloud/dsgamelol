@@ -30,10 +30,10 @@ jobs:
           # 경기 시작 버튼 변환 (64x32)
           grit btn_start.png -gt -gB16 -gT00FF00 -Mh4 -Mw8 -ftc -o ds_project/source/btn_start
 
-          # 아이콘 자동 탐색 및 변환 (대소문자 무관, 없으면 템플릿 기본 아이콘 유지)
-          ICON_FILE=$(find . -maxdepth 2 -iname "*icon*" -not -path '*/.*' -not -path './ds_project*' | head -n 1)
+          # 아이콘 파일이 있으면 템플릿의 기본 icon.png를 덮어쓰기 (Makefile이 자동 변환)
+          ICON_FILE=$(find . -maxdepth 2 -iname "*icon*.png" -not -path '*/.*' -not -path './ds_project*' | head -n 1)
           if [ -n "$ICON_FILE" ]; then
-            grit "$ICON_FILE" -gb -gB4 -p -pe16 -ftb -o ds_project/icon
+            cp "$ICON_FILE" ds_project/icon.png
           fi
 
           cat << 'EOF' > ds_project/source/main.c
@@ -171,7 +171,6 @@ jobs:
           sed -i 's|^GAME_TITLE.*|GAME_TITLE := Seo Jeong yun Phong Gay|' Makefile
           sed -i 's|^GAME_SUBTITLE1.*|GAME_SUBTITLE1 := 3-Stage Pong Game|' Makefile
           sed -i 's|^GAME_SUBTITLE2.*|GAME_SUBTITLE2 := Seo Jung yoon Company|' Makefile
-          sed -i 's|^ICON.*|ICON := icon.bmp|' Makefile
 
           make
           cp *.nds ../seojungyoon_pong.nds
