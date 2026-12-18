@@ -27,14 +27,13 @@ jobs:
             grit ${spr}.png -gt -gB16 -gTFFFFFF -Mh8 -Mw4 -ftc -o ds_project/source/${spr}
           done
 
-          # 경기 시작 버튼 변환 (64x32, 투명색 없이 Tiles 형태로 생성)
+          # 경기 시작 버튼 변환 (64x32)
           grit btn_start.png -gt -gB16 -gT00FF00 -Mh4 -Mw8 -ftc -o ds_project/source/btn_start
 
-          # 아이콘 변환 (32x32, 16색 BMP)
-          if [ -f "icon.png" ]; then
-            grit icon.png -gb -gB4 -p -pe16 -ftb -o ds_project/icon
-          else
-            cp /opt/devkitpro/libnds/icon.bmp ds_project/icon.bmp
+          # 아이콘 자동 탐색 및 변환 (대소문자 무관, 없으면 템플릿 기본 아이콘 유지)
+          ICON_FILE=$(find . -maxdepth 2 -iname "*icon*" -not -path '*/.*' -not -path './ds_project*' | head -n 1)
+          if [ -n "$ICON_FILE" ]; then
+            grit "$ICON_FILE" -gb -gB4 -p -pe16 -ftb -o ds_project/icon
           fi
 
           cat << 'EOF' > ds_project/source/main.c
@@ -182,4 +181,3 @@ jobs:
         with:
           name: seojungyoon-pong-rom
           path: seojungyoon_pong.nds
-
