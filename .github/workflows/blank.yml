@@ -27,8 +27,15 @@ jobs:
             grit ${spr}.png -gt -gB16 -gTFFFFFF -Mh8 -Mw4 -ftc -o ds_project/source/${spr}
           done
 
-          # 경기 시작 버튼 변환 (64x32, 투명색 없이 그대로 출력)
-          grit btn_start.png -gt -gB16 -gT! -Mh4 -Mw8 -ftc -o ds_project/source/btn_start
+          # 경기 시작 버튼 변환 (64x32, 투명색 없이 Tiles 형태로 생성)
+          grit btn_start.png -gt -gB16 -gT00FF00 -Mh4 -Mw8 -ftc -o ds_project/source/btn_start
+
+          # 아이콘 변환 (32x32, 16색 BMP)
+          if [ -f "icon.png" ]; then
+            grit icon.png -gb -gB4 -p -pe16 -ftb -o ds_project/icon
+          else
+            cp /opt/devkitpro/libnds/icon.bmp ds_project/icon.bmp
+          fi
 
           cat << 'EOF' > ds_project/source/main.c
           #include <nds.h>
@@ -79,14 +86,12 @@ jobs:
           int main(void) {
               powerOn(POWER_ALL_2D);
 
-              // 상단 화면 VRAM 분리: 텍스트(mapBase 0, tileBase 0), 비트맵 배경(mapBase 2 -> 32KB 오프셋)
               videoSetMode(MODE_5_2D);
               vramSetBankA(VRAM_A_MAIN_BG);
               vramSetBankB(VRAM_B_MAIN_SPRITE);
               consoleInit(NULL, 0, BgType_Text4bpp, BgSize_T_256x256, 0, 0, true, true);
               bgM = bgInit(3, BgType_Bmp16, BgSize_B16_256x256, 2, 0);
 
-              // 하단 화면 VRAM 설정
               videoSetModeSub(MODE_5_2D);
               vramSetBankC(VRAM_C_SUB_BG);
               vramSetBankD(VRAM_D_SUB_SPRITE);
@@ -163,10 +168,18 @@ jobs:
           }
           EOF
 
-          cd ds_project && make && cp *.nds ../seojungyoon_pong.nds
+          cd ds_project
+          sed -i 's|^GAME_TITLE.*|GAME_TITLE := Seo Jeong yun Phong Gay|' Makefile
+          sed -i 's|^GAME_SUBTITLE1.*|GAME_SUBTITLE1 := 3-Stage Pong Game|' Makefile
+          sed -i 's|^GAME_SUBTITLE2.*|GAME_SUBTITLE2 := Seo Jung yoon Company|' Makefile
+          sed -i 's|^ICON.*|ICON := icon.bmp|' Makefile
+
+          make
+          cp *.nds ../seojungyoon_pong.nds
 
       - name: Upload NDS File
         uses: actions/upload-artifact@v5
         with:
           name: seojungyoon-pong-rom
           path: seojungyoon_pong.nds
+
