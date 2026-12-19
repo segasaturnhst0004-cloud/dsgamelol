@@ -1,0 +1,581 @@
+name: Build NDS Breakout Game
+on: [push]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitarm:latest
+      options: --user root
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build Breakout Game
+        run: |
+          export DEVKITPRO=/opt/devkitpro
+          export DEVKITARM=${DEVKITPRO}/devkitARM
+          export PATH=${DEVKITARM}/bin:${DEVKITPRO}/tools/bin:$PATH
+
+          # 0. 모든 이미지 규격을 DS 전용 해상도로 오차 없이 변환
+          python3 - << 'PYEOF'
+          import os, zlib, struct
+
+          def read_png(path):
+              with open(path, 'rb') as f: d = f.read()
+              pos, idat, plte = 8, bytearray(), b''
+              w = h = bd = ct = 0
+              while pos < len(d):
+                  ln, tp = struct.unpack('>I4s', d[pos:pos+8])
+                  c = d[pos+8:pos+8+ln]; pos += 12 + ln
+                  if tp == b'IHDR': w, h, bd, ct = struct.unpack('>IIBB', c[:10])
+                  elif tp == b'PLTE': plte = c
+                  elif tp == b'IDAT': idat.extend(c)
+              bpp = 3 if ct == 2 else (4 if ct == 6 else 1)
+              raw = zlib.decompress(bytes(idat))
+              st = w * bpp; rows, prev, idx = [], bytearray(st), 0
+              for y in range(h):
+                  ft = raw[idx]; idx += 1
+                  row = bytearray(raw[idx:idx+st]); idx += st
+                  for i in range(st):
+                      a = row[i-bpp] if i >= bpp else 0
+                      b = prev[i]
+                      c = prev[i-bpp] if i >= bpp else 0
+                      if ft == 1: row[i] = (row[i] + a) & 255
+                      elif ft == 2: row[i] = (row[i] + b) & 255
+                      elif ft == 3: row[i] = (row[i] + ((a + b) >> 1)) & 255
+                      elif ft == 4:
+                          p = a + b - c
+                          pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                          pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                          row[i] = (row[i] + pr) & 255
+                  rows.append(row); prev = row
+              rgba = []
+              for y in range(h):
+                  line = []; src = rows[y]
+                  for x in range(w):
+                      ox = x * bpp
+                      if ct == 3:
+                          pi = src[ox] * 3
+                          rgb = tuple(plte[pi:pi+3]) if pi + 3 <= len(plte) else (255, 255, 255)
+                          line.append((rgb[0], rgb[1], rgb[2], 255))
+                      elif ct == 6:
+                          line.append((src[ox], src[ox+1], src[ox+2], src[ox+3]))
+                      else:
+                          line.append((src[ox], src[ox+1], src[ox+2], 255))
+                  rgba.append(line)
+              return w, h, rgba
+
+          def save_png(path, nw, nh, transp_white=False):
+              if not os.path.exists(path): return
+              w, h, rgba = read_png(path)
+              out = bytearray()
+              for ny in range(nh):
+                  out.append(0)
+                  oy = min(h - 1, int(ny * h / nh))
+                  for nx in range(nw):
+                      ox = min(w - 1, int(nx * w / nw))
+                      r, g, b, a = rgba[oy][ox]
+                      if transp_white and (a < 128 or (r >= 245 and g >= 245 and b >= 245)):
+                          out.extend(b'\xff\x00\xff')
+                      else:
+                          if transp_white and r == 255 and g == 0 and b == 255: g = 1
+                          out.extend(b'\xff\xff\xff' if a < 128 else bytes((r, g, b)))
+              mk = lambda t, b: struct.pack('>I', len(b)) + t + b + struct.pack('>I', zlib.crc32(t + b) & 0xffffffff)
+              ihdr = struct.pack('>IIBBBBB', nw, nh, 8, 2, 0, 0, 0)
+              with open(path, 'wb') as f:
+                  f.write(b'\x89PNG\r\n\x1a\n' + mk(b'IHDR', ihdr) + mk(b'IDAT', zlib.compress(bytes(out))) + mk(b'IEND', b''))
+
+          for f in ['poster.png', 'stage_bg.png', 'play_bg.png', 'win.png', 'lose.png']:
+              save_png(f, 256, 192, False)
+          for i in range(1, 11):
+              save_png(f'st{i}.png', 120, 120, False)
+          for f in ['btn_open.png', 'btn_lock.png']:
+              save_png(f, 32, 32, False)
+          for f in ['brick1.png', 'brick1_ball.png', 'brick2.png', 'brick2_ball.png']:
+              save_png(f, 24, 12, False)
+          save_png('paddle.png', 48, 12, True)
+          save_png('icon.png', 32, 32, False)
+          PYEOF
+
+          cp -r /opt/devkitpro/examples/nds/templates/arm9 ./ds_project
+          rm -rf ds_project/source/*
+
+          for img in poster stage_bg play_bg win lose st1 st2 st3 st4 st5 st6 st7 st8 st9 st10 brick1 brick1_ball brick2 brick2_ball; do
+            grit ${img}.png -gb -gB16 -gT! -p! -ftc -o ds_project/source/${img}
+          done
+          for spr in btn_open btn_lock; do
+            grit ${spr}.png -gb -gB16 -gT! -p! -ftc -o ds_project/source/${spr}
+          done
+          grit paddle.png -gb -gB16 -gTFF00FF -p! -ftc -o ds_project/source/paddle
+
+          cat << 'EOF' > ds_project/source/main.c
+          #include <nds.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include "poster.h"
+          #include "stage_bg.h"
+          #include "play_bg.h"
+          #include "win.h"
+          #include "lose.h"
+          #include "btn_open.h"
+          #include "btn_lock.h"
+          #include "paddle.h"
+          #include "brick1.h"
+          #include "brick1_ball.h"
+          #include "brick2.h"
+          #include "brick2_ball.h"
+          #include "st1.h"
+          #include "st2.h"
+          #include "st3.h"
+          #include "st4.h"
+          #include "st5.h"
+          #include "st6.h"
+          #include "st7.h"
+          #include "st8.h"
+          #include "st9.h"
+          #include "st10.h"
+
+          #define STATE_TITLE 0
+          #define STATE_PLAY  1
+          #define STATE_WIN   2
+          #define STATE_LOSE  3
+          #define MAX_BALLS   16
+
+          typedef struct {
+              float x, y, vx, vy;
+              bool active, stuck;
+          } Ball;
+
+          int state = STATE_TITLE;
+          int curStage = 1;
+          int unlocked = 1;
+          int lives = 3;
+          int timer = 0;
+          int saveFlash = 0;
+          float padX = 104.0f;
+
+          int bricks[10][5];
+          Ball balls[MAX_BALLS];
+
+          int bgM, bgS;
+          u16 *gBtnOpen, *gBtnLock, *gPad, *gBallSpr[MAX_BALLS];
+
+          const unsigned int* stBmps[10] = {
+              st1Bitmap, st2Bitmap, st3Bitmap, st4Bitmap, st5Bitmap,
+              st6Bitmap, st7Bitmap, st8Bitmap, st9Bitmap, st10Bitmap
+          };
+
+          // 레트로아크 & DSi 실기 호환 표준 DS 카트리지 세이브
+          void saveProgress(void) {
+              u8 buf[8] = { 'S', 'J', 'Y', '2', (u8)unlocked, 0, 0, 0 };
+              cardWriteEeprom(0, buf, 8, 1);
+              saveFlash = 45;
+          }
+
+          void loadProgress(void) {
+              u8 buf[8] = {0};
+              cardReadEeprom(0, buf, 8, 1);
+              if (buf[0] == 'S' && buf[1] == 'J' && buf[2] == 'Y' && buf[3] == '2') {
+                  if (buf[4] >= 1 && buf[4] <= 10) unlocked = buf[4];
+              }
+          }
+
+          // 3x5 도트 숫자 그리기 (스테이지 번호 1~10 및 SAVE 표시)
+          const u16 font3x5[10] = {
+              0x7B6F, 0x2492, 0x73E7, 0x73CF, 0x5BC9,
+              0x79CF, 0x79EF, 0x7249, 0x7BEF, 0x7BCF
+          };
+
+          void drawDigit(u16* dst, int ox, int oy, int num, u16 col) {
+              u16 bits = font3x5[num % 10];
+              for (int r = 0; r < 5; r++) {
+                  for (int c = 0; c < 3; c++) {
+                      if (bits & (1 << (14 - (r * 3 + c)))) {
+                          for (int dy = 0; dy < 2; dy++) {
+                              for (int dx = 0; dx < 2; dx++) {
+                                  int px = ox + c * 2 + dx, py = oy + r * 2 + dy;
+                                  if (px >= 0 && px < 256 && py >= 0 && py < 192)
+                                      dst[py * 256 + px] = col | BIT(15);
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+
+          void drawBrickBlock(u16* dst, int bx, int by, const unsigned int* bmp) {
+              const u16* src = (const u16*)bmp;
+              for (int y = 0; y < 12; y++) {
+                  for (int x = 0; x < 24; x++) {
+                      dst[(by + y) * 256 + (bx + x)] = src[y * 24 + x] | BIT(15);
+                  }
+              }
+          }
+
+          // 상단 256x192 배경 + 중앙 120x120 스테이지 배경 + 벽돌 50칸 렌더링
+          void renderPlayTop(void) {
+              u16* mPtr = bgGetGfxPtr(bgM);
+              dmaCopy(play_bgBitmap, mPtr, 256 * 192 * 2);
+
+              const u16* sImg = (const u16*)stBmps[curStage - 1];
+              for (int y = 0; y < 120; y++) {
+                  for (int x = 0; x < 120; x++) {
+                      mPtr[(12 + y) * 256 + (68 + x)] = sImg[y * 120 + x] | BIT(15);
+                  }
+              }
+
+              for (int r = 0; r < 10; r++) {
+                  for (int c = 0; c < 5; c++) {
+                      int t = bricks[r][c];
+                      if (t == 0) continue;
+                      const unsigned int* bBmp = brick1Bitmap;
+                      if (t == 2) bBmp = brick1_ballBitmap;
+                      else if (t == 3) bBmp = brick2Bitmap;
+                      else if (t == 4) bBmp = brick2_ballBitmap;
+                      drawBrickBlock(mPtr, 68 + c * 24, 12 + r * 12, bBmp);
+                  }
+              }
+          }
+
+          // 하단 포스터 빈 공간에 남은 라이프(공 아이콘) 및 세이브 버튼 표시
+          void renderPlaySub(void) {
+              u16* sPtr = bgGetGfxPtr(bgS);
+              dmaCopy(posterBitmap, sPtr, 256 * 192 * 2);
+
+              // 제목과 부제 사이 하늘 빈 공간(y: 78)에 라이프 공 아이콘 그리기
+              for (int l = 0; l < lives; l++) {
+                  int cx = 36 + l * 18, cy = 80;
+                  for (int dy = -5; dy <= 5; dy++) {
+                      for (int dx = -5; dx <= 5; dx++) {
+                          int d2 = dx * dx + dy * dy;
+                          if (d2 <= 25) {
+                              u16 col = (d2 >= 14) ? RGB15(4, 4, 4) : RGB15(28, 28, 28);
+                              sPtr[(cy + dy) * 256 + (cx + dx)] = col | BIT(15);
+                          }
+                      }
+                  }
+              }
+
+              // 우측 하단 SAVE 터치 버튼 박스 (x: 204~250, y: 4~22)
+              u16 boxCol = (saveFlash > 0) ? RGB15(0, 31, 0) : RGB15(2, 12, 28);
+              for (int y = 4; y < 22; y++) {
+                  for (int x = 204; x < 252; x++) {
+                      sPtr[y * 256 + x] = boxCol | BIT(15);
+                  }
+              }
+              drawDigit(sPtr, 224, 8, curStage, RGB15(31, 31, 31));
+          }
+
+          void renderTitleSub(void) {
+              u16* sPtr = bgGetGfxPtr(bgS);
+              dmaCopy(stage_bgBitmap, sPtr, 256 * 192 * 2);
+
+              // 10개 스테이지 칸 좌표 (1~4: 윗줄, 5~8: 가운데줄, 9~10: 아랫줄)
+              int posX[10] = { 28, 84, 140, 196, 28, 84, 140, 196, 84, 140 };
+              int posY[10] = { 18, 18, 18, 18, 78, 78, 78, 78, 138, 138 };
+
+              for (int i = 0; i < 10; i++) {
+                  bool open = (i + 1 <= unlocked);
+                  const u16* icon = (const u16*)(open ? btn_openBitmap : btn_lockBitmap);
+                  for (int y = 0; y < 32; y++) {
+                      for (int x = 0; x < 32; x++) {
+                          sPtr[(posY[i] + y) * 256 + (posX[i] + x)] = icon[y * 32 + x] | BIT(15);
+                      }
+                  }
+                  if (open) {
+                      if (i + 1 < 10) drawDigit(sPtr, posX[i] + 13, posY[i] + 11, i + 1, RGB15(31, 31, 31));
+                      else {
+                          drawDigit(sPtr, posX[i] + 8, posY[i] + 11, 1, RGB15(31, 31, 31));
+                          drawDigit(sPtr, posX[i] + 17, posY[i] + 11, 0, RGB15(31, 31, 31));
+                      }
+                  }
+              }
+          }
+
+          void spawnBall(float x, float y, float vx, float vy, bool stuck) {
+              for (int i = 0; i < MAX_BALLS; i++) {
+                  if (!balls[i].active) {
+                      balls[i].x = x; balls[i].y = y;
+                      balls[i].vx = vx; balls[i].vy = vy;
+                      balls[i].active = true; balls[i].stuck = stuck;
+                      return;
+                  }
+              }
+          }
+
+          void startStage(int st) {
+              curStage = st;
+              lives = 3;
+              padX = 104.0f;
+              memset(balls, 0, sizeof(balls));
+
+              // 1. 기본 일반 벽돌(1) 채우기 + 아래(맨 앞줄)부터 st줄만큼 쌘 벽돌(3) 설정
+              for (int r = 0; r < 10; r++) {
+                  bool strongRow = (r >= 10 - st);
+                  for (int c = 0; c < 5; c++) {
+                      bricks[r][c] = strongRow ? 3 : 1;
+                  }
+              }
+
+              // 2. 랜덤 5칸에 공 벽돌 속성 부여 (쌘 벽돌 위치면 쌘 공 벽돌 4, 일반이면 공 벽돌 2)
+              int placed = 0;
+              while (placed < 5) {
+                  int rr = rand() % 10;
+                  int cc = rand() % 5;
+                  if (bricks[rr][cc] == 1 || bricks[rr][cc] == 3) {
+                      bricks[rr][cc] += 1;
+                      placed++;
+                  }
+              }
+
+              spawnBall(padX + 20.0f, 164.0f, 0.0f, 0.0f, true);
+              state = STATE_PLAY;
+              renderPlayTop();
+              renderPlaySub();
+          }
+
+          void goTitle(void) {
+              state = STATE_TITLE;
+              dmaCopy(posterBitmap, bgGetGfxPtr(bgM), 256 * 192 * 2);
+              renderTitleSub();
+          }
+
+          int main(void) {
+              powerOn(POWER_ALL_2D);
+              loadProgress();
+
+              videoSetMode(MODE_5_2D);
+              vramSetBankA(VRAM_A_MAIN_BG);
+              vramSetBankB(VRAM_B_MAIN_SPRITE);
+              bgM = bgInit(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
+
+              videoSetModeSub(MODE_5_2D);
+              vramSetBankC(VRAM_C_SUB_BG);
+              vramSetBankD(VRAM_D_SUB_SPRITE);
+              bgS = bgInitSub(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
+
+              oamInit(&oamMain, SpriteMapping_Bmp_1D_128, false);
+              oamInit(&oamSub, SpriteMapping_Bmp_1D_128, false);
+
+              gPad = oamAllocateGfx(&oamMain, SpriteSize_64x16, SpriteColorFormat_Bmp);
+              memset(gPad, 0, 64 * 16 * 2);
+              const u16* pSrc = (const u16*)paddleBitmap;
+              for (int y = 0; y < 12; y++) {
+                  for (int x = 0; x < 48; x++) {
+                      gPad[y * 64 + x] = pSrc[y * 48 + x];
+                  }
+              }
+
+              for (int i = 0; i < MAX_BALLS; i++) {
+                  gBallSpr[i] = oamAllocateGfx(&oamMain, SpriteSize_8x8, SpriteColorFormat_Bmp);
+                  for (int y = 0; y < 8; y++) {
+                      for (int x = 0; x < 8; x++) {
+                          int dx = x - 3, dy = y - 3;
+                          int d2 = dx * dx + dy * dy;
+                          if (d2 <= 12) gBallSpr[i][y * 8 + x] = ((d2 >= 7) ? RGB15(3, 3, 3) : RGB15(30, 30, 30)) | BIT(15);
+                          else gBallSpr[i][y * 8 + x] = 0;
+                      }
+                  }
+              }
+
+              goTitle();
+
+              while (pmMainLoop()) {
+                  scanKeys();
+                  u32 held = keysHeld();
+                  u32 down = keysDown();
+                  touchPosition touch;
+                  touchRead(&touch);
+
+                  if (saveFlash > 0) {
+                      saveFlash--;
+                      if (saveFlash == 0 && state == STATE_PLAY) renderPlaySub();
+                  }
+
+                  if (state == STATE_TITLE) {
+                      oamClear(&oamMain, 0, 20);
+                      int posX[10] = { 28, 84, 140, 196, 28, 84, 140, 196, 84, 140 };
+                      int posY[10] = { 18, 18, 18, 18, 78, 78, 78, 78, 138, 138 };
+
+                      if (down & KEY_TOUCH) {
+                          for (int i = 0; i < unlocked; i++) {
+                              if (touch.px >= posX[i] - 6 && touch.px <= posX[i] + 38 &&
+                                  touch.py >= posY[i] - 6 && touch.py <= posY[i] + 38) {
+                                  startStage(i + 1);
+                                  break;
+                              }
+                          }
+                      }
+                      if (down & KEY_A) startStage(unlocked);
+                  }
+                  else if (state == STATE_PLAY) {
+                      // 세이브 버튼 터치 또는 SELECT 키로 즉시 저장
+                      if ((down & KEY_SELECT) || ((down & KEY_TOUCH) && touch.px >= 200 && touch.py <= 26)) {
+                          saveProgress();
+                          renderPlaySub();
+                      }
+
+                      // 십자키 좌우 이동
+                      if ((held & KEY_LEFT) && padX > 20.0f) padX -= 3.2f;
+                      if ((held & KEY_RIGHT) && padX < 188.0f) padX += 3.2f;
+
+                      // 십자키 위(UP)를 누르면 패들 위 대기 중인 공 발사
+                      if (down & KEY_UP) {
+                          for (int i = 0; i < MAX_BALLS; i++) {
+                              if (balls[i].active && balls[i].stuck) {
+                                  balls[i].stuck = false;
+                                  balls[i].vx = ((rand() % 2) ? 1.3f : -1.3f);
+                                  balls[i].vy = -2.1f;
+                              }
+                          }
+                      }
+
+                      int activeCount = 0;
+                      bool boardDirty = false;
+
+                      for (int i = 0; i < MAX_BALLS; i++) {
+                          if (!balls[i].active) continue;
+                          activeCount++;
+
+                          if (balls[i].stuck) {
+                              balls[i].x = padX + 20.0f;
+                              balls[i].y = 164.0f;
+                              continue;
+                          }
+
+                          balls[i].x += balls[i].vx;
+                          balls[i].y += balls[i].vy;
+
+                          // 플레이 영역 좌우 벽 반사 (x: 20 ~ 236)
+                          if (balls[i].x <= 20.0f) { balls[i].x = 20.0f; balls[i].vx = -balls[i].vx; }
+                          if (balls[i].x >= 228.0f) { balls[i].x = 228.0f; balls[i].vx = -balls[i].vx; }
+                          if (balls[i].y <= 4.0f) { balls[i].y = 4.0f; balls[i].vy = -balls[i].vy; }
+
+                          // 패들 충돌 판정 (y: 172)
+                          if (balls[i].vy > 0 && balls[i].y + 7 >= 172.0f && balls[i].y <= 182.0f) {
+                              if (balls[i].x + 7 >= padX && balls[i].x <= padX + 48.0f) {
+                                  balls[i].y = 164.0f;
+                                  float hit = ((balls[i].x + 4.0f) - (padX + 24.0f)) / 24.0f;
+                                  balls[i].vx = hit * 2.2f;
+                                  balls[i].vy = -2.1f;
+                              }
+                          }
+
+                          // 벽돌 충돌 판정 (x: 68~188, y: 12~132)
+                          int bcx = (int)(balls[i].x + 4.0f) - 68;
+                          int bcy = (int)(balls[i].y + 4.0f) - 12;
+                          if (bcx >= 0 && bcx < 120 && bcy >= 0 && bcy < 120) {
+                              int col = bcx / 24;
+                              int row = bcy / 12;
+                              int t = bricks[row][col];
+                              if (t > 0) {
+                                  balls[i].vy = -balls[i].vy;
+                                  boardDirty = true;
+                                  if (t == 1) {
+                                      bricks[row][col] = 0;
+                                  } else if (t == 2) {
+                                      bricks[row][col] = 0;
+                                      spawnBall(balls[i].x, balls[i].y, -balls[i].vx, 2.0f, false);
+                                  } else if (t == 3) {
+                                      bricks[row][col] = 1;
+                                  } else if (t == 4) {
+                                      bricks[row][col] = 2;
+                                  }
+                              }
+                          }
+
+                          if (balls[i].y > 192.0f) {
+                              balls[i].active = false;
+                              activeCount--;
+                          }
+                      }
+
+                      if (boardDirty) renderPlayTop();
+
+                      // 남은 벽돌 개수 확인
+                      int remain = 0;
+                      for (int r = 0; r < 10; r++)
+                          for (int c = 0; c < 5; c++)
+                              if (bricks[r][c] > 0) remain++;
+
+                      if (remain == 0) {
+                          if (curStage == unlocked && unlocked < 10) unlocked++;
+                          saveProgress();
+                          if (curStage < 10) {
+                              startStage(curStage + 1);
+                          } else {
+                              state = STATE_WIN;
+                              timer = 3000;
+                              dmaCopy(winBitmap, bgGetGfxPtr(bgM), 256 * 192 * 2);
+                              oamClear(&oamMain, 0, 20);
+                          }
+                      } else if (activeCount == 0) {
+                          lives--;
+                          if (lives <= 0) {
+                              state = STATE_LOSE;
+                              timer = 3000;
+                              dmaCopy(loseBitmap, bgGetGfxPtr(bgM), 256 * 192 * 2);
+                              oamClear(&oamMain, 0, 20);
+                          } else {
+                              renderPlaySub();
+                              spawnBall(padX + 20.0f, 164.0f, 0.0f, 0.0f, true);
+                          }
+                      }
+
+                      if (state == STATE_PLAY) {
+                          oamSet(&oamMain, 0, (int)padX, 172, 0, 15, SpriteSize_64x16, SpriteColorFormat_Bmp, gPad, -1, false, false, false, false, false);
+                          for (int i = 0; i < MAX_BALLS; i++) {
+                              if (balls[i].active) {
+                                  oamSet(&oamMain, i + 1, (int)balls[i].x, (int)balls[i].y, 0, 15, SpriteSize_8x8, SpriteColorFormat_Bmp, gBallSpr[i], -1, false, false, false, false, false);
+                              } else {
+                                  oamClear(&oamMain, i + 1, 1);
+                              }
+                          }
+                      }
+                  }
+                  else {
+                      oamClear(&oamMain, 0, 20);
+                      if (--timer <= 0 || (down & KEY_START)) goTitle();
+                  }
+
+                  swiWaitForVBlank();
+                  oamUpdate(&oamMain);
+              }
+              return 0;
+          }
+          EOF
+
+          cd ds_project
+          ICON_FILE=$(find .. -maxdepth 2 -iname "*icon*.png" -not -path '*/.*' -not -path '../ds_project*' | head -n 1)
+          if [ -n "$ICON_FILE" ]; then
+            cp "$ICON_FILE" icon.png
+            sed -i '1i ICON := $(TOPDIR)/icon.png' Makefile
+          fi
+          make
+          cp *.nds ../seojungyoon_breakout.nds
+          cd ..
+
+          python3 - << 'PYEOF'
+          import os, struct
+          nds_path = 'seojungyoon_breakout.nds'
+          with open(nds_path, 'rb') as f: nds = bytearray(f.read())
+          banner_offset = struct.unpack_from('<I', nds, 0x68)[0]
+          title_str = "Seo Jeong yun Breakout\n10-Stage Brick Breaker\nSeo Jung yoon Company"
+          title_bytes = title_str.encode('utf-16le')[:254].ljust(256, b'\x00')
+          for lang in range(6):
+              off = banner_offset + 0x240 + lang * 0x100
+              if off + 256 <= len(nds): nds[off:off+256] = title_bytes
+          def crc16(buf):
+              crc = 0xFFFF
+              for b in buf:
+                  crc ^= b
+                  for _ in range(8): crc = ((crc >> 1) ^ 0xA001) if (crc & 1) else (crc >> 1)
+              return crc
+          struct.pack_into('<H', nds, banner_offset + 0x02, crc16(nds[banner_offset + 0x20 : banner_offset + 0x840]))
+          with open(nds_path, 'wb') as f: f.write(nds)
+          PYEOF
+
+      - name: Upload NDS File
+        uses: actions/upload-artifact@v5
+        with:
+          name: seojungyoon-breakout-rom
+          path: seojungyoon_breakout.nds
